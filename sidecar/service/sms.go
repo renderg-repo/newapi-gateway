@@ -1,12 +1,151 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/aliyun/alibaba-cloud-sdk-go/services/dysmsapi"
+	"github.com/go-redis/redis/v8"
 )
+
+const (
+	smsCooldownDuration = 60 * time.Second
+	smsDailyWindow      = 24 * time.Hour
+	smsDailyMaxPerPhone = 10
+	smsCooldownPrefix   = "sms:cooldown:"
+	smsDailyPrefix      = "sms:daily:"
+)
+
+type smsPhoneLimitState struct {
+	cooldownUntil   time.Time
+	dailyTimestamps []time.Time
+}
+
+var (
+	smsLimitMu    sync.Mutex
+	smsLimitStore = make(map[string]*smsPhoneLimitState)
+
+	smsAcquireRateLimitScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 1 then
+	return 0
+end
+local count = tonumber(redis.call("GET", KEYS[2]) or "0")
+if count >= tonumber(ARGV[2]) then
+	return 0
+end
+redis.call("SET", KEYS[1], "1", "EX", tonumber(ARGV[1]))
+local newCount = redis.call("INCR", KEYS[2])
+if newCount == 1 then
+	redis.call("EXPIRE", KEYS[2], tonumber(ARGV[3]))
+end
+return 1
+`)
+
+	smsReleaseRateLimitScript = redis.NewScript(`
+redis.call("DEL", KEYS[1])
+local count = tonumber(redis.call("GET", KEYS[2]) or "0")
+if count > 1 then
+	redis.call("DECR", KEYS[2])
+elseif count == 1 then
+	redis.call("DEL", KEYS[2])
+end
+return 1
+`)
+)
+
+// CheckAndAcquireSMSRateLimit enforces per-phone cooldown (60s) and daily cap (10/24h).
+func CheckAndAcquireSMSRateLimit(phone string) bool {
+	if phone == "" {
+		return false
+	}
+
+	if common.RedisEnabled && common.RDB != nil {
+		res, err := smsAcquireRateLimitScript.Run(
+			context.Background(),
+			common.RDB,
+			[]string{smsCooldownPrefix + phone, smsDailyPrefix + phone},
+			int(smsCooldownDuration.Seconds()),
+			smsDailyMaxPerPhone,
+			int(smsDailyWindow.Seconds()),
+		).Int()
+		if err == nil {
+			return res == 1
+		}
+		common.SysLog("sms rate limit redis error, fallback to memory: " + err.Error())
+	}
+
+	return checkAndAcquireSMSRateLimitMemory(phone, time.Now())
+}
+
+// ReleaseSMSRateLimit rolls back the cooldown and daily counter when SMS delivery fails.
+func ReleaseSMSRateLimit(phone string) {
+	if phone == "" {
+		return
+	}
+
+	if common.RedisEnabled && common.RDB != nil {
+		if err := smsReleaseRateLimitScript.Run(
+			context.Background(),
+			common.RDB,
+			[]string{smsCooldownPrefix + phone, smsDailyPrefix + phone},
+		).Err(); err != nil {
+			common.SysLog("sms rate limit release redis error: " + err.Error())
+		}
+		return
+	}
+
+	releaseSMSRateLimitMemory(phone)
+}
+
+func checkAndAcquireSMSRateLimitMemory(phone string, now time.Time) bool {
+	smsLimitMu.Lock()
+	defer smsLimitMu.Unlock()
+
+	state, ok := smsLimitStore[phone]
+	if !ok {
+		state = &smsPhoneLimitState{}
+		smsLimitStore[phone] = state
+	}
+
+	if now.Before(state.cooldownUntil) {
+		return false
+	}
+
+	cutoff := now.Add(-smsDailyWindow)
+	valid := state.dailyTimestamps[:0]
+	for _, ts := range state.dailyTimestamps {
+		if ts.After(cutoff) {
+			valid = append(valid, ts)
+		}
+	}
+	state.dailyTimestamps = valid
+
+	if len(state.dailyTimestamps) >= smsDailyMaxPerPhone {
+		return false
+	}
+
+	state.cooldownUntil = now.Add(smsCooldownDuration)
+	state.dailyTimestamps = append(state.dailyTimestamps, now)
+	return true
+}
+
+func releaseSMSRateLimitMemory(phone string) {
+	smsLimitMu.Lock()
+	defer smsLimitMu.Unlock()
+
+	state, ok := smsLimitStore[phone]
+	if !ok {
+		return
+	}
+	state.cooldownUntil = time.Time{}
+	if len(state.dailyTimestamps) > 0 {
+		state.dailyTimestamps = state.dailyTimestamps[:len(state.dailyTimestamps)-1]
+	}
+}
 
 type SMSProvider interface {
 	Send(phone string, code string) error

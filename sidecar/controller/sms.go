@@ -60,6 +60,11 @@ func SendSMSCode(c *gin.Context) {
 		}
 	}
 
+	if !service.CheckAndAcquireSMSRateLimit(req.Phone) {
+		common.ApiErrorI18n(c, i18n.MsgTooManyRequests)
+		return
+	}
+
 	// generate 6-digit numeric code with purpose isolation for password reset
 	purpose := common.SMSVerificationPurpose
 	if req.Type == "reset" {
@@ -69,6 +74,8 @@ func SendSMSCode(c *gin.Context) {
 	common.RegisterVerificationCodeWithKey(req.Phone, code, purpose)
 
 	if err := service.SendSMS(req.Phone, code); err != nil {
+		service.ReleaseSMSRateLimit(req.Phone)
+		common.DeleteKey(req.Phone, purpose)
 		common.SysLog("sms send failed: " + err.Error())
 		common.ApiErrorI18n(c, i18n.MsgSMSSendFailed)
 		return
