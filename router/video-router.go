@@ -11,7 +11,7 @@ func SetVideoRouter(router *gin.Engine) {
 	// Video proxy: accepts either session auth (dashboard) or token auth (API clients)
 	videoProxyRouter := router.Group("/v1")
 	videoProxyRouter.Use(middleware.RouteTag("relay"))
-	videoProxyRouter.Use(middleware.VideoProxyAuth())
+	videoProxyRouter.Use(middleware.TokenOrUserAuth())
 	{
 		videoProxyRouter.GET("/videos/:task_id/content", controller.VideoProxy)
 	}
@@ -21,7 +21,7 @@ func SetVideoRouter(router *gin.Engine) {
 	// /api/v1/videos/:task_id/content instead of /v1/videos/:task_id/content.
 	apiVideoProxyRouter := router.Group("/api/v1")
 	apiVideoProxyRouter.Use(middleware.RouteTag("relay"))
-	apiVideoProxyRouter.Use(middleware.VideoProxyAuth())
+	apiVideoProxyRouter.Use(middleware.TokenOrUserAuth())
 	{
 		apiVideoProxyRouter.GET("/videos/:task_id/content", controller.VideoProxy)
 	}
