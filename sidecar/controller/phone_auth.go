@@ -38,6 +38,12 @@ type PhoneBindRequest struct {
 	Code  string `json:"code" binding:"required"`
 }
 
+type PhoneResetPasswordRequest struct {
+	Phone    string `json:"phone" binding:"required"`
+	Code     string `json:"code" binding:"required"`
+	Password string `json:"password" binding:"required,min=8"`
+}
+
 func setupLogin(user *model.User, c *gin.Context) {
 	session := sessions.Default(c)
 	session.Set("id", user.Id)
@@ -247,6 +253,55 @@ func PhoneRebind(c *gin.Context) {
 	userId := c.GetInt("id")
 	if err := model.DB.Model(&model.User{}).Where("id = ?", userId).Update("phone", req.Phone).Error; err != nil {
 		common.SysLog(fmt.Sprintf("phone rebind db error for user %d: %v", userId, err))
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		return
+	}
+
+	common.ApiSuccess(c, nil)
+}
+
+func PhoneResetPassword(c *gin.Context) {
+	if !common.SMSEnabled {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+
+	var req PhoneResetPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+
+	if !common.VerifyCodeWithKey(req.Phone, req.Code, smsPasswordResetPurpose) {
+		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+		return
+	}
+	common.DeleteKey(req.Phone, smsPasswordResetPurpose)
+
+	user := model.User{Phone: req.Phone}
+	if err := user.FillUserByPhone(); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			common.ApiErrorI18n(c, i18n.MsgUserNotExists)
+			return
+		}
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		return
+	}
+
+	if user.Status != common.UserStatusEnabled {
+		common.ApiErrorI18n(c, i18n.MsgUserAccountDisabled)
+		return
+	}
+
+	hashedPassword, err := common.Password2Hash(req.Password)
+	if err != nil {
+		common.SysLog(fmt.Sprintf("phone reset password hash error for user %d: %v", user.Id, err))
+		common.ApiErrorI18n(c, i18n.MsgOperationFailed)
+		return
+	}
+
+	if err := model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("password", hashedPassword).Error; err != nil {
+		common.SysLog(fmt.Sprintf("phone reset password db error for user %d: %v", user.Id, err))
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		return
 	}
