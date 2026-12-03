@@ -16,6 +16,7 @@ func RegisterPhoneAuthRoutes(apiRouter *gin.RouterGroup) {
 		userRoute.GET("/check-username", middleware.CriticalRateLimit(), controller.CheckUsername)
 		userRoute.POST("/login/phone", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.PhoneLogin)
 		userRoute.POST("/register/phone", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.PhoneRegister)
+		userRoute.POST("/reset/phone", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.PhoneResetPassword)
 
 		// Bind / rebind phone for logged-in user
 		selfRoute := userRoute.Group("/")
