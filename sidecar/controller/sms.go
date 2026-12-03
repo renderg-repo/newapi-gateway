@@ -10,7 +10,7 @@ import (
 
 type SendSMSRequest struct {
 	Phone       string `json:"phone" binding:"required"`
-	Type        string `json:"type" binding:"required,oneof=login register rebind"`
+	Type        string `json:"type" binding:"required,oneof=login register bind rebind"`
 	CaptchaId   string `json:"captcha_id"`
 	CaptchaCode string `json:"captcha_code"`
 }
@@ -51,8 +51,11 @@ func SendSMSCode(c *gin.Context) {
 			common.ApiErrorI18n(c, i18n.MsgUserExists)
 			return
 		}
-	case "rebind":
-		// rebind doesn't need check here, will check in bind handler
+	case "bind", "rebind":
+		if phoneExists {
+			common.ApiErrorI18n(c, i18n.MsgPhoneAlreadyBound)
+			return
+		}
 	}
 
 	// generate 6-digit numeric code
