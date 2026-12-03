@@ -8,9 +8,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const smsPasswordResetPurpose = "sr"
+
 type SendSMSRequest struct {
 	Phone       string `json:"phone" binding:"required"`
-	Type        string `json:"type" binding:"required,oneof=login register bind rebind"`
+	Type        string `json:"type" binding:"required,oneof=login register bind rebind reset"`
 	CaptchaId   string `json:"captcha_id"`
 	CaptchaCode string `json:"captcha_code"`
 }
@@ -41,7 +43,7 @@ func SendSMSCode(c *gin.Context) {
 	// check user existence based on type
 	phoneExists := model.IsPhoneAlreadyTaken(req.Phone)
 	switch req.Type {
-	case "login":
+	case "login", "reset":
 		if !phoneExists {
 			common.ApiErrorI18n(c, i18n.MsgUserNotExists)
 			return
@@ -58,9 +60,13 @@ func SendSMSCode(c *gin.Context) {
 		}
 	}
 
-	// generate 6-digit numeric code
+	// generate 6-digit numeric code with purpose isolation for password reset
+	purpose := common.SMSVerificationPurpose
+	if req.Type == "reset" {
+		purpose = smsPasswordResetPurpose
+	}
 	code := common.GenerateNumericVerificationCode(6)
-	common.RegisterVerificationCodeWithKey(req.Phone, code, common.SMSVerificationPurpose)
+	common.RegisterVerificationCodeWithKey(req.Phone, code, purpose)
 
 	if err := service.SendSMS(req.Phone, code); err != nil {
 		common.SysLog("sms send failed: " + err.Error())
