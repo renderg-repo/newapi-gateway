@@ -1,9 +1,13 @@
 package service
 
 import (
+	"context"
+	"crypto/subtle"
+	"errors"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/go-redis/redis/v8"
 	"github.com/mojocn/base64Captcha"
 )
 
@@ -14,16 +18,27 @@ const (
 	CaptchaExpiration = 5 * time.Minute
 )
 
-// 使用 base64Captcha 内置的 store 来处理
-type captchaStore struct{}
-
 var (
-	memStore = base64Captcha.DefaultMemStore
+	memStore             = base64Captcha.DefaultMemStore
+	redisGetAndDelScript = redis.NewScript(`
+local v = redis.call("GET", KEYS[1])
+if v then
+	redis.call("DEL", KEYS[1])
+end
+return v
+`)
 )
 
 type CaptchaResponse struct {
 	CaptchaId string `json:"captcha_id"`
 	ImageData string `json:"image_data"`
+}
+
+func captchaAnswerEqual(expected, actual string) bool {
+	if len(expected) == 0 || len(expected) != len(actual) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1
 }
 
 func GenerateCaptcha() (*CaptchaResponse, error) {
@@ -37,7 +52,7 @@ func GenerateCaptcha() (*CaptchaResponse, error) {
 	}
 
 	// 如果 Redis 启用，也在 Redis 中存一份
-	if common.RedisEnabled {
+	if common.RedisEnabled && common.RDB != nil {
 		key := CaptchaRedisPrefix + id
 		_ = common.RedisSet(key, answer, CaptchaExpiration)
 	}
@@ -53,31 +68,27 @@ func VerifyCaptcha(captchaId, captchaCode string) bool {
 		return false
 	}
 
-	// 先尝试从内存验证（优先，因为更快）
-	valid := memStore.Verify(captchaId, captchaCode, true)
-	if valid {
-		// 如果内存验证成功，也尝试清理 Redis 中的
-		if common.RedisEnabled {
-			key := CaptchaRedisPrefix + captchaId
-			_ = common.RedisDel(key)
-		}
-		return true
-	}
+	// 无论命中与否都消费本地内存中的副本，避免重复校验或跨介质重放
+	memAnswer := memStore.Get(captchaId, true)
 
-	// 内存验证失败，尝试 Redis
-	if common.RedisEnabled {
+	// Redis 模式下通过 Lua 原子读取并立即删除，确保无论对错每个 captchaId 仅允许校验一次
+	if common.RedisEnabled && common.RDB != nil {
 		key := CaptchaRedisPrefix + captchaId
-		storedAnswer, err := common.RedisGet(key)
-		if err == nil && storedAnswer != "" {
-			if storedAnswer == captchaCode {
-				// 验证成功，删除 Redis 中的
-				_ = common.RedisDel(key)
-				return true
+		storedAnswer, err := redisGetAndDelScript.Run(context.Background(), common.RDB, []string{key}).Result()
+		if err == nil {
+			if answerStr, ok := storedAnswer.(string); ok {
+				return captchaAnswerEqual(answerStr, captchaCode)
 			}
+			return false
 		}
+		if errors.Is(err, redis.Nil) {
+			return false
+		}
+		// 仅在 Redis 发生连接/执行异常时降级到本机内存副本
+		return captchaAnswerEqual(memAnswer, captchaCode)
 	}
 
-	return false
+	return captchaAnswerEqual(memAnswer, captchaCode)
 }
 
 func GenerateCaptchaAuto() (*CaptchaResponse, error) {
