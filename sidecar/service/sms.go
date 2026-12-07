@@ -175,20 +175,50 @@ func SendSMS(phone string, code string) error {
 	return p.Send(phone, code)
 }
 
+type smsOptionSnapshot struct {
+	accessKeyId  string
+	accessSecret string
+	signName     string
+	templateCode string
+	templateVar  string
+}
+
+// GetOption safely reads a single key from common.OptionMap under RLock.
+func GetOption(key string) string {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	if common.OptionMap == nil {
+		return ""
+	}
+	return common.OptionMap[key]
+}
+
+// getSMSOptionSnapshot atomically reads all SMS provider options under a single RLock.
+func getSMSOptionSnapshot() smsOptionSnapshot {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	if common.OptionMap == nil {
+		return smsOptionSnapshot{}
+	}
+	return smsOptionSnapshot{
+		accessKeyId:  common.OptionMap["SmsAccessKeyId"],
+		accessSecret: common.OptionMap["SmsAccessKeySecret"],
+		signName:     common.OptionMap["SmsSignName"],
+		templateCode: common.OptionMap["SmsTemplateCode"],
+		templateVar:  common.OptionMap["SmsTemplateVar"],
+	}
+}
+
 // AliyunSMSProvider implements SMSProvider for Alibaba Cloud SMS.
 type AliyunSMSProvider struct{}
 
 func (a *AliyunSMSProvider) Send(phone string, code string) error {
-	accessKeyId := common.OptionMap["SmsAccessKeyId"]
-	accessSecret := common.OptionMap["SmsAccessKeySecret"]
-	signName := common.OptionMap["SmsSignName"]
-	templateCode := common.OptionMap["SmsTemplateCode"]
-
-	if accessKeyId == "" || accessSecret == "" || signName == "" || templateCode == "" {
+	cfg := getSMSOptionSnapshot()
+	if cfg.accessKeyId == "" || cfg.accessSecret == "" || cfg.signName == "" || cfg.templateCode == "" {
 		return errors.New("aliyun sms config incomplete")
 	}
 
-	client, err := dysmsapi.NewClientWithAccessKey("cn-hangzhou", accessKeyId, accessSecret)
+	client, err := dysmsapi.NewClientWithAccessKey("cn-hangzhou", cfg.accessKeyId, cfg.accessSecret)
 	if err != nil {
 		return fmt.Errorf("aliyun sms client init failed: %w", err)
 	}
@@ -196,10 +226,10 @@ func (a *AliyunSMSProvider) Send(phone string, code string) error {
 	request := dysmsapi.CreateSendSmsRequest()
 	request.Scheme = "https"
 	request.PhoneNumbers = phone
-	request.SignName = signName
-	request.TemplateCode = templateCode
+	request.SignName = cfg.signName
+	request.TemplateCode = cfg.templateCode
 
-	templateVar := common.OptionMap["SmsTemplateVar"]
+	templateVar := cfg.templateVar
 	if templateVar == "" {
 		templateVar = "code"
 	}
@@ -221,17 +251,13 @@ func (a *AliyunSMSProvider) Send(phone string, code string) error {
 type TencentSMSProvider struct{}
 
 func (t *TencentSMSProvider) Send(phone string, code string) error {
-	accessKeyId := common.OptionMap["SmsAccessKeyId"]
-	accessSecret := common.OptionMap["SmsAccessKeySecret"]
-	signName := common.OptionMap["SmsSignName"]
-	templateCode := common.OptionMap["SmsTemplateCode"]
-
-	if accessKeyId == "" || accessSecret == "" || signName == "" || templateCode == "" {
+	cfg := getSMSOptionSnapshot()
+	if cfg.accessKeyId == "" || cfg.accessSecret == "" || cfg.signName == "" || cfg.templateCode == "" {
 		return errors.New("tencent sms config incomplete")
 	}
 
 	// TODO: integrate Tencent Cloud SMS SDK (github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/sms)
-	common.SysLog(fmt.Sprintf("[TencentSMS] send code %s to %s (sign=%s, template=%s)", code, phone, signName, templateCode))
+	common.SysLog(fmt.Sprintf("[TencentSMS] send code %s to %s (sign=%s, template=%s)", code, phone, cfg.signName, cfg.templateCode))
 	return nil
 }
 
@@ -239,10 +265,8 @@ func (t *TencentSMSProvider) Send(phone string, code string) error {
 type TwilioSMSProvider struct{}
 
 func (t *TwilioSMSProvider) Send(phone string, code string) error {
-	accessKeyId := common.OptionMap["SmsAccessKeyId"]
-	accessSecret := common.OptionMap["SmsAccessKeySecret"]
-
-	if accessKeyId == "" || accessSecret == "" {
+	cfg := getSMSOptionSnapshot()
+	if cfg.accessKeyId == "" || cfg.accessSecret == "" {
 		return errors.New("twilio config incomplete")
 	}
 

@@ -29,7 +29,7 @@ func SendSMSCode(c *gin.Context) {
 		return
 	}
 
-	if captchaEnabled := common.OptionMap["CaptchaEnabled"]; captchaEnabled == "true" {
+	if captchaEnabled := service.GetOption("CaptchaEnabled"); captchaEnabled == "true" {
 		if req.CaptchaId == "" || req.CaptchaCode == "" {
 			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 			return

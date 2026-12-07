@@ -71,7 +71,7 @@ func GetModelRecommendations() ([]ModelRecommendation, error) {
 
 func buildRecommendations() ([]ModelRecommendation, error) {
 	// 1. 读取配置
-	raw := common.OptionMap[optionKey]
+	raw := GetOption(optionKey)
 	if raw == "" {
 		return []ModelRecommendation{}, nil
 	}
