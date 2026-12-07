@@ -2,6 +2,7 @@ package controller
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -23,8 +24,12 @@ func GetModelCatalog(c *gin.Context) {
 	common.ApiSuccess(c, models)
 }
 
-func GetModelCatalogByName(c *gin.Context) {
-	modelName := c.Param("model_name")
+func respondModelCatalogByName(c *gin.Context, modelName string) {
+	modelName = strings.TrimSpace(modelName)
+	if modelName == "" {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
 	cm, err := service.GetModelCatalogByName(modelName)
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
@@ -35,6 +40,14 @@ func GetModelCatalogByName(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, cm)
+}
+
+func GetModelCatalogDetail(c *gin.Context) {
+	respondModelCatalogByName(c, c.Query("model"))
+}
+
+func GetModelCatalogByName(c *gin.Context) {
+	respondModelCatalogByName(c, c.Param("model_name"))
 }
 
 // --- Admin API ---
