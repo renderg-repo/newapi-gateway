@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -14,10 +15,17 @@ import (
 	"gorm.io/gorm"
 )
 
-var usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9_]{3,20}$`)
+var (
+	usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9_]{3,20}$`)
+	phoneRegex    = regexp.MustCompile(`^1[3-9]\d{9}$`)
+)
 
 func validateUsername(username string) bool {
 	return usernameRegex.MatchString(username)
+}
+
+func validatePhone(phone string) bool {
+	return phoneRegex.MatchString(phone)
 }
 
 type PhoneLoginRequest struct {
@@ -97,6 +105,11 @@ func PhoneLogin(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	req.Phone = strings.TrimSpace(req.Phone)
+	if !validatePhone(req.Phone) {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
 
 	if !common.VerifyCodeWithKey(req.Phone, req.Code, common.SMSVerificationPurpose) {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
@@ -134,6 +147,11 @@ func PhoneRegister(c *gin.Context) {
 
 	var req PhoneRegisterRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	req.Phone = strings.TrimSpace(req.Phone)
+	if !validatePhone(req.Phone) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
@@ -203,6 +221,11 @@ func PhoneBind(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	req.Phone = strings.TrimSpace(req.Phone)
+	if !validatePhone(req.Phone) {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
 
 	if !common.VerifyCodeWithKey(req.Phone, req.Code, common.SMSVerificationPurpose) {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
@@ -237,6 +260,11 @@ func PhoneRebind(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	req.Phone = strings.TrimSpace(req.Phone)
+	if !validatePhone(req.Phone) {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
 
 	if !common.VerifyCodeWithKey(req.Phone, req.Code, common.SMSVerificationPurpose) {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
@@ -268,6 +296,11 @@ func PhoneResetPassword(c *gin.Context) {
 
 	var req PhoneResetPasswordRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	req.Phone = strings.TrimSpace(req.Phone)
+	if !validatePhone(req.Phone) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}

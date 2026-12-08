@@ -42,10 +42,14 @@ func GenerateVerificationCode(length int) string {
 	return code[:length]
 }
 
+func verificationKey(purpose string, key string) string {
+	return purpose + ":" + key
+}
+
 func RegisterVerificationCodeWithKey(key string, code string, purpose string) {
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
-	verificationMap[purpose+key] = verificationValue{
+	verificationMap[verificationKey(purpose, key)] = verificationValue{
 		code: code,
 		time: time.Now(),
 	}
@@ -57,7 +61,7 @@ func RegisterVerificationCodeWithKey(key string, code string, purpose string) {
 func VerifyCodeWithKey(key string, code string, purpose string) bool {
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
-	value, okay := verificationMap[purpose+key]
+	value, okay := verificationMap[verificationKey(purpose, key)]
 	now := time.Now()
 	if !okay || int(now.Sub(value.time).Seconds()) >= VerificationValidMinutes*60 {
 		return false
@@ -68,7 +72,7 @@ func VerifyCodeWithKey(key string, code string, purpose string) bool {
 func DeleteKey(key string, purpose string) {
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
-	delete(verificationMap, purpose+key)
+	delete(verificationMap, verificationKey(purpose, key))
 }
 
 // no lock inside, so the caller must lock the verificationMap before calling!
