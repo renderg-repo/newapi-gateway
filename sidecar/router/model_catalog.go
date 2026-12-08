@@ -12,6 +12,7 @@ func RegisterModelCatalogRoutes(apiRouter *gin.RouterGroup) {
 	{
 		catalogRoute.GET("", controller.GetModelCatalog)
 		catalogRoute.GET("/", controller.GetModelCatalog)
+		catalogRoute.GET("/detail", controller.GetModelCatalogDetail)
 		catalogRoute.GET("/:model_name", controller.GetModelCatalogByName)
 	}
 
