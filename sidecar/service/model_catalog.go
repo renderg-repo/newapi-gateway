@@ -128,7 +128,8 @@ func buildCatalogModel(p model.Pricing, vendorMap map[int]model.PricingVendor) C
 			cm.PriceVariants[i] = PriceVariant{
 				Resolution: v.Resolution,
 				HasVideo:   v.HasVideo,
-				InputPrice: v.Price * 2 * ratio,
+				// video_price_setting.Price 单位本身已是元/百万 token，不可再乘以 2
+				InputPrice: v.Price * ratio,
 			}
 		}
 	}
