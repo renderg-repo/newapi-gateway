@@ -160,9 +160,9 @@ func VideoProxy(c *gin.Context) {
 	}
 
 	fetchSetting := system_setting.GetFetchSetting()
-	// channel_download 的 URL 由渠道 base_url 构造（内部代理），
-	// 不来自用户输入，不需要 SSRF 校验。
-	if mode != model.VideoFetchModeChannelDownload {
+	// channel_download 和 provider_content 的 URL 均由管理员配置的渠道 base_url 构造，
+	// 不来自用户输入，跳过 SSRF / AllowedPorts 校验（支持自建推理网关使用非标准公网映射端口）。
+	if !shouldSkipVideoURLSSRFValidation(mode) {
 		if err := common.ValidateURLWithFetchSetting(videoURL, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain); err != nil {
 			logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL blocked for task %s: %v", taskID, err))
 			videoProxyError(c, http.StatusForbidden, "server_error", fmt.Sprintf("request blocked: %v", err))
@@ -236,4 +236,10 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 	c.Writer.WriteHeader(http.StatusOK)
 	_, err = c.Writer.Write(videoBytes)
 	return err
+}
+
+// shouldSkipVideoURLSSRFValidation 判断视频代理请求是否由管理员配置的渠道 base_url 构造，
+// 跳过面向用户 URL 的 SSRF/AllowedPorts 校验，避免拦截自建推理网关的非标准映射端口。
+func shouldSkipVideoURLSSRFValidation(mode model.VideoFetchMode) bool {
+	return mode == model.VideoFetchModeChannelDownload || mode == model.VideoFetchModeProviderContent
 }
