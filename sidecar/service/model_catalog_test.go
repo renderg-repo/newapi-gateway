@@ -99,3 +99,49 @@ func TestBuildCatalogModel_VideoPriceVariantsNoDouble(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildCatalogModel_ModelPriceScaledByGroupRatio(t *testing.T) {
+	origGroupRatioJSON := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		_ = ratio_setting.UpdateGroupRatioByJSONString(origGroupRatioJSON)
+	})
+	if err := ratio_setting.UpdateGroupRatioByJSONString(`{"default": 1.0, "vip": 0.8}`); err != nil {
+		t.Fatalf("update group ratio failed: %v", err)
+	}
+
+	cm := buildCatalogModel(model.Pricing{
+		ModelName:   "minimax-h3-1080p",
+		ModelPrice:  0.06,
+		EnableGroup: []string{"default", "vip"},
+	}, nil)
+
+	if math.Abs(cm.ModelPrice-0.06*0.8) > 1e-9 {
+		t.Fatalf("expected scaled ModelPrice=%v, got %v", 0.06*0.8, cm.ModelPrice)
+	}
+}
+
+func TestIsAutoImageModel(t *testing.T) {
+	positive := []string{
+		"minimax-h3-image",
+		"qwen-image-2.1-turbo",
+		"dall-e-3",
+		"gpt-image-1",
+	}
+	for _, m := range positive {
+		if !isAutoImageModel(m) {
+			t.Fatalf("expected %q to be detected as image model", m)
+		}
+	}
+
+	negative := []string{
+		"minimax-h3-1080p",
+		"wan-2.2-1080p",
+		"ltx-2.5",
+		"gpt-4o",
+	}
+	for _, m := range negative {
+		if isAutoImageModel(m) {
+			t.Fatalf("expected %q NOT to be detected as image model", m)
+		}
+	}
+}

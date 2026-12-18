@@ -106,12 +106,18 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		return nil
 	}
 
+	isSoraModel := strings.HasPrefix(info.UpstreamModelName, "sora-2") || strings.HasPrefix(info.OriginModelName, "sora-2")
+
 	seconds, _ := strconv.Atoi(req.Seconds)
 	if seconds == 0 {
 		seconds = req.Duration
 	}
 	if seconds <= 0 {
-		seconds = 4
+		if isSoraModel {
+			seconds = 4
+		} else {
+			seconds = 5
+		}
 	}
 
 	size := req.Size
@@ -123,7 +129,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		"seconds": float64(seconds),
 		"size":    1,
 	}
-	if size == "1792x1024" || size == "1024x1792" {
+	if isSoraModel && (size == "1792x1024" || size == "1024x1792") {
 		ratios["size"] = 1.666667
 	}
 	return ratios

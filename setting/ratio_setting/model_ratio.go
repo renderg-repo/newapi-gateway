@@ -308,6 +308,14 @@ var defaultModelPrice = map[string]float64{
 	"veo-3.0-fast-generate-001":      0.15,
 	"veo-3.1-generate-preview":       0.4,
 	"veo-3.1-fast-generate-preview":  0.15,
+	// 自建 RTX 4090 开源视频与文生图模型（市面最低价 2 折，视频按元/秒、生图按元/张）
+	"minimax-h3-1080p":     0.06,
+	"minimax-h3-max":       0.10,
+	"minimax-h3-ref":       0.07,
+	"wan-2.2-1080p":        0.06,
+	"ltx-2.5":              0.07,
+	"qwen-image-2.1-turbo": 0.02,
+	"minimax-h3-image":     0.04,
 }
 
 var defaultAudioRatio = map[string]float64{
