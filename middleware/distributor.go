@@ -17,6 +17,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	sidecarModel "github.com/QuantumNous/new-api/sidecar/model"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -34,6 +35,10 @@ func Distribute() func(c *gin.Context) {
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+			return
+		}
+		if modelRequest != nil && modelRequest.Model != "" && !checkPrivateModelAccess(c, modelRequest.Model) {
+			abortWithOpenAiMessage(c, http.StatusForbidden, "无权访问该模型", types.ErrorCodeAccessDenied)
 			return
 		}
 		if ok {
@@ -432,4 +437,23 @@ func extractModelNameFromGeminiPath(path string) string {
 
 	// 返回模型名部分
 	return path[startIndex : startIndex+colonIndex]
+}
+
+// checkPrivateModelAccess 校验隐藏（私有）模型的账号白名单访问权限。
+// 公开模型纯内存 O(1) 放行；私有模型优先查白名单，未命中时仅对管理员（role >= RoleAdminUser）放行。
+func checkPrivateModelAccess(c *gin.Context, modelName string) bool {
+	matchName := ratio_setting.FormatMatchingModelName(modelName)
+	if !sidecarModel.IsModelPrivate(modelName) && !sidecarModel.IsModelPrivate(matchName) {
+		return true
+	}
+	userId := c.GetInt("id")
+	userRole := c.GetInt("role")
+	if sidecarModel.CanUserAccessModel(modelName, userId, userRole) &&
+		sidecarModel.CanUserAccessModel(matchName, userId, userRole) {
+		return true
+	}
+	if userRole == 0 && userId > 0 && model.IsAdmin(userId) {
+		return true
+	}
+	return false
 }

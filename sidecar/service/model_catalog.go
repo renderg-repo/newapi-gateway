@@ -107,7 +107,7 @@ func buildCatalogModel(p model.Pricing, vendorMap map[int]model.PricingVendor) C
 		VendorID:             p.VendorID,
 		ModelRatio:           p.ModelRatio,
 		CompletionRatio:      p.CompletionRatio,
-		ModelPrice:           p.ModelPrice,
+		ModelPrice:           p.ModelPrice * ratio,
 		CacheRatio:           p.CacheRatio,
 		CreateCacheRatio:     p.CreateCacheRatio,
 		ImageRatio:           p.ImageRatio,
@@ -256,6 +256,12 @@ func GetModelCatalog(vendorFilter string, capabilitiesFilter string) ([]CatalogM
 
 	result := make([]CatalogModel, 0, len(pricing))
 	for _, p := range pricing {
+		if spec, ok := specMap[p.ModelName]; ok && sidecarModel.NormalizeVisibility(spec.Visibility) == sidecarModel.VisibilityPrivate {
+			continue
+		}
+		if sidecarModel.IsModelPrivate(p.ModelName) {
+			continue
+		}
 		cm := buildCatalogModel(p, vendorMap)
 		if spec, ok := specMap[p.ModelName]; ok {
 			overlaySpec(&cm, spec)
@@ -318,7 +324,13 @@ func GetModelCatalogByName(modelName string) (*CatalogModel, error) {
 	cm := buildCatalogModel(*target, vendorMap)
 	spec, err := sidecarModel.GetModelSpecByModelName(modelName)
 	if err == nil && spec != nil {
+		if sidecarModel.NormalizeVisibility(spec.Visibility) == sidecarModel.VisibilityPrivate {
+			return nil, nil
+		}
 		overlaySpec(&cm, spec)
+	}
+	if sidecarModel.IsModelPrivate(modelName) {
+		return nil, nil
 	}
 
 	// 自动注入渠道派生的能力标签
@@ -353,14 +365,18 @@ func buildModelAutoCapabilities() (map[string][]string, error) {
 	}
 	result := make(map[string]map[string]bool)
 	for _, a := range abilities {
-		capTag, ok := channelCapabilityMap[a.ChannelType]
-		if !ok {
-			continue
+		if capTag, ok := channelCapabilityMap[a.ChannelType]; ok {
+			if result[a.Model] == nil {
+				result[a.Model] = make(map[string]bool)
+			}
+			result[a.Model][capTag] = true
 		}
-		if result[a.Model] == nil {
-			result[a.Model] = make(map[string]bool)
+		if isAutoImageModel(a.Model) {
+			if result[a.Model] == nil {
+				result[a.Model] = make(map[string]bool)
+			}
+			result[a.Model]["image-generation"] = true
 		}
-		result[a.Model][capTag] = true
 	}
 	// 转为切片
 	out := make(map[string][]string, len(result))
@@ -384,4 +400,29 @@ func injectAutoCapabilities(cm *CatalogModel, autoCaps []string) {
 			cm.Capabilities = append(cm.Capabilities, c)
 		}
 	}
+}
+
+// isAutoImageModel 根据模型名称识别文生图/图生图模型，
+// 使挂载在 OpenAI 兼容渠道上的开源生图模型自动具备 "image" 能力标签。
+func isAutoImageModel(modelName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelName))
+	if lower == "" {
+		return false
+	}
+	imageKeywords := []string{
+		"-image",
+		"qwen-image",
+		"z-image",
+		"dall-e",
+		"gpt-image",
+		"imagen-",
+		"flux-",
+		"flux.",
+	}
+	for _, kw := range imageKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }

@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQueryClient } from '@tanstack/react-query'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Search, UserPlus, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -29,11 +29,20 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { createModelSpec, updateModelSpec } from '../../api'
+import {
+  createModelSpec,
+  searchUsersForWhitelist,
+  updateModelSpec,
+} from '../../api'
 import { modelSpecsQueryKeys } from '../../lib/query-keys'
-import { serializeCapabilities, parseCapabilities } from '../../lib'
-import { CAPABILITY_OPTIONS, modelSpecFormSchema } from '../../types'
-import type { ModelSpecFormValues, ModelSpec } from '../../types'
+import { parseCapabilities } from '../../lib'
+import {
+  CAPABILITY_OPTIONS,
+  modelSpecFormSchema,
+  type AllowedUserSummary,
+  type ModelSpecFormValues,
+  type ModelSpec,
+} from '../../types'
 
 interface ModelSpecMutateDrawerProps {
   open: boolean
@@ -50,6 +59,10 @@ export function ModelSpecMutateDrawer({
   const queryClient = useQueryClient()
   const isEditing = Boolean(currentRow?.id)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [selectedUsers, setSelectedUsers] = useState<AllowedUserSummary[]>([])
+  const [userKeyword, setUserKeyword] = useState('')
+  const [searchingUsers, setSearchingUsers] = useState(false)
+  const [searchResults, setSearchResults] = useState<AllowedUserSummary[]>([])
 
   const form = useForm<ModelSpecFormValues>({
     resolver: zodResolver(modelSpecFormSchema),
@@ -63,13 +76,22 @@ export function ModelSpecMutateDrawer({
       release_date: '',
       knowledge_cutoff: '',
       parameter_count: '',
+      visibility: 'public',
+      allowed_user_ids: [],
       status: true,
     },
   })
 
+  const visibility = form.watch('visibility')
+
   // Reset form when drawer opens/closes or currentRow changes
   useEffect(() => {
     if (open && currentRow) {
+      const initialUsers = currentRow.allowed_users ?? []
+      const initialIds = initialUsers.map((u) => u.id)
+      setSelectedUsers(initialUsers)
+      setUserKeyword('')
+      setSearchResults([])
       form.reset({
         model_name: currentRow.model_name,
         context_length: currentRow.context_length,
@@ -80,9 +102,14 @@ export function ModelSpecMutateDrawer({
         release_date: currentRow.release_date || '',
         knowledge_cutoff: currentRow.knowledge_cutoff || '',
         parameter_count: currentRow.parameter_count || '',
+        visibility: currentRow.visibility === 'private' ? 'private' : 'public',
+        allowed_user_ids: initialIds,
         status: currentRow.status === 1,
       })
     } else if (open && !currentRow) {
+      setSelectedUsers([])
+      setUserKeyword('')
+      setSearchResults([])
       form.reset({
         model_name: '',
         context_length: 0,
@@ -93,19 +120,69 @@ export function ModelSpecMutateDrawer({
         release_date: '',
         knowledge_cutoff: '',
         parameter_count: '',
+        visibility: 'public',
+        allowed_user_ids: [],
         status: true,
       })
     }
   }, [open, currentRow, form])
+
+  const handleSearchUsers = useCallback(async (kw?: string) => {
+    const query = (kw ?? userKeyword).trim()
+    setSearchingUsers(true)
+    try {
+      const users = await searchUsersForWhitelist(query)
+      setSearchResults(users)
+    } catch {
+      toast.error('搜索用户失败，请稍后重试')
+    } finally {
+      setSearchingUsers(false)
+    }
+  }, [userKeyword])
+
+  const handleAddAllowedUser = useCallback(
+    (user: AllowedUserSummary) => {
+      if (selectedUsers.some((u) => u.id === user.id)) return
+      const next = [...selectedUsers, user]
+      setSelectedUsers(next)
+      form.setValue(
+        'allowed_user_ids',
+        next.map((u) => u.id),
+        { shouldDirty: true }
+      )
+    },
+    [selectedUsers, form]
+  )
+
+  const handleRemoveAllowedUser = useCallback(
+    (userId: number) => {
+      const next = selectedUsers.filter((u) => u.id !== userId)
+      setSelectedUsers(next)
+      form.setValue(
+        'allowed_user_ids',
+        next.map((u) => u.id),
+        { shouldDirty: true }
+      )
+    },
+    [selectedUsers, form]
+  )
 
   const onSubmit = useCallback(
     async (values: ModelSpecFormValues) => {
       setIsSubmitting(true)
       try {
         const submitData = {
-          ...values,
-          id: isEditing ? currentRow!.id : undefined,
-          capabilities: serializeCapabilities(values.capabilities),
+          model_name: values.model_name,
+          context_length: values.context_length,
+          max_output_tokens: values.max_output_tokens,
+          capabilities: values.capabilities,
+          description: values.description,
+          icon: values.icon,
+          release_date: values.release_date,
+          knowledge_cutoff: values.knowledge_cutoff,
+          parameter_count: values.parameter_count,
+          visibility: values.visibility,
+          allowed_user_ids: values.allowed_user_ids,
           status: values.status ? 1 : 0,
         }
 
@@ -366,6 +443,158 @@ export function ModelSpecMutateDrawer({
                   </FormItem>
                 )}
               />
+            </div>
+
+            {/* Access Control / Whitelist */}
+            <div className='space-y-4'>
+              <h3 className='text-sm font-semibold'>访问权限与白名单</h3>
+
+              <FormField
+                control={form.control}
+                name='visibility'
+                render={({ field }) => (
+                  <FormItem className='flex items-center justify-between rounded-lg border p-4'>
+                    <div className='space-y-0.5 pr-4'>
+                      <FormLabel className='text-base'>
+                        隐藏模型（仅白名单账号可用）
+                      </FormLabel>
+                      <FormDescription>
+                        开启后官网首页与模型广场不展示该模型，仅下方白名单账号与管理员可调用
+                      </FormDescription>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        checked={field.value === 'private'}
+                        onCheckedChange={(checked) =>
+                          field.onChange(checked ? 'private' : 'public')
+                        }
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+
+              {visibility === 'private' && (
+                <div className='space-y-3 rounded-lg border bg-muted/30 p-4'>
+                  <div className='flex items-center justify-between'>
+                    <Label className='text-sm font-medium'>
+                      已授权账号（{selectedUsers.length}）
+                    </Label>
+                    <span className='text-muted-foreground text-xs'>
+                      管理员账号默认可访问
+                    </span>
+                  </div>
+
+                  {selectedUsers.length > 0 ? (
+                    <div className='flex flex-wrap gap-2'>
+                      {selectedUsers.map((u) => (
+                        <span
+                          key={u.id}
+                          className='bg-background inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs'
+                        >
+                          <span className='font-medium'>{u.username}</span>
+                          {u.display_name && u.display_name !== u.username && (
+                            <span className='text-muted-foreground'>
+                              ({u.display_name})
+                            </span>
+                          )}
+                          <span className='text-muted-foreground font-mono'>
+                            #{u.id}
+                          </span>
+                          <button
+                            type='button'
+                            aria-label={`移除 ${u.username}`}
+                            onClick={() => handleRemoveAllowedUser(u.id)}
+                            className='text-muted-foreground hover:text-destructive ml-0.5 rounded'
+                          >
+                            <X className='h-3.5 w-3.5' />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className='text-muted-foreground text-xs'>
+                      暂未添加普通账号，目前仅管理员可调用此模型。
+                    </p>
+                  )}
+
+                  <div className='flex gap-2'>
+                    <Input
+                      placeholder='输入用户名、昵称、邮箱或账号 ID 搜索...'
+                      value={userKeyword}
+                      onChange={(e) => setUserKeyword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleSearchUsers()
+                        }
+                      }}
+                    />
+                    <Button
+                      type='button'
+                      variant='outline'
+                      disabled={searchingUsers}
+                      onClick={() => handleSearchUsers()}
+                    >
+                      {searchingUsers ? (
+                        <Loader2 className='mr-1.5 h-4 w-4 animate-spin' />
+                      ) : (
+                        <Search className='mr-1.5 h-4 w-4' />
+                      )}
+                      搜索
+                    </Button>
+                  </div>
+
+                  {searchResults.length > 0 && (
+                    <div className='bg-background max-h-48 divide-y overflow-y-auto rounded-md border'>
+                      {searchResults.map((u) => {
+                        const added = selectedUsers.some((s) => s.id === u.id)
+                        return (
+                          <div
+                            key={u.id}
+                            className='flex items-center justify-between px-3 py-2 text-xs'
+                          >
+                            <div className='min-w-0 truncate'>
+                              <span className='font-medium'>{u.username}</span>
+                              {u.display_name &&
+                                u.display_name !== u.username && (
+                                  <span className='text-muted-foreground ml-1.5'>
+                                    {u.display_name}
+                                  </span>
+                                )}
+                              {u.email && (
+                                <span className='text-muted-foreground ml-1.5'>
+                                  {u.email}
+                                </span>
+                              )}
+                              <span className='text-muted-foreground ml-1.5 font-mono'>
+                                #{u.id}
+                              </span>
+                            </div>
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant={added ? 'ghost' : 'secondary'}
+                              disabled={added}
+                              onClick={() => handleAddAllowedUser(u)}
+                              className='ml-2 h-7 shrink-0 px-2 text-xs'
+                            >
+                              {added ? (
+                                '已添加'
+                              ) : (
+                                <>
+                                  <UserPlus className='mr-1 h-3.5 w-3.5' />
+                                  添加
+                                </>
+                              )}
+                            </Button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Status */}
