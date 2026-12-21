@@ -294,6 +294,9 @@ func UpdateToken(c *gin.Context) {
 		cleanToken.ExpiredTime = token.ExpiredTime
 		cleanToken.RemainQuota = token.RemainQuota
 		cleanToken.UnlimitedQuota = token.UnlimitedQuota
+		if cleanToken.Status == common.TokenStatusExhausted && (cleanToken.UnlimitedQuota || cleanToken.RemainQuota > 0) {
+			cleanToken.Status = common.TokenStatusEnabled
+		}
 		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
 		cleanToken.ModelLimits = token.ModelLimits
 		cleanToken.AllowIps = token.AllowIps
