@@ -143,19 +143,110 @@ func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *r
 	return nil
 }
 
-// EstimateBilling 根据请求 metadata 中的输出分辨率与是否包含视频输入，返回相对基准价的计费 OtherRatio。
+// EstimateBilling 根据请求 metadata 或 size 中的输出分辨率与是否包含视频输入，返回相对基准价的计费 OtherRatio。
 func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	req, err := relaycommon.GetTaskRequest(c)
 	if err != nil {
 		return nil
 	}
 	hasVideo := hasVideoInMetadata(req.Metadata)
-	resolution, _ := req.Metadata["resolution"].(string)
+	resolution := resolveDoubaoResolution(&req)
 	ratio, ok := GetVideoInputRatio(info.OriginModelName, resolution, hasVideo)
 	if !ok || ratio == 1.0 {
 		return nil
 	}
 	return map[string]float64{"video_input": ratio}
+}
+
+// resolveDoubaoResolution 优先读取 metadata.resolution，缺失时从 size（如 1920x1080 / 1080p）推导标准分辨率档位。
+func resolveDoubaoResolution(req *relaycommon.TaskSubmitReq) string {
+	if req == nil {
+		return ""
+	}
+	if req.Metadata != nil {
+		if res, ok := req.Metadata["resolution"].(string); ok && strings.TrimSpace(res) != "" {
+			return strings.TrimSpace(res)
+		}
+	}
+	raw := strings.ToLower(strings.TrimSpace(req.Size))
+	if raw == "" {
+		return ""
+	}
+	switch raw {
+	case "480p", "720p", "1080p", "4k":
+		return raw
+	}
+	w, h, ok := parseVideoSize(raw)
+	if !ok {
+		return ""
+	}
+	shortSide, longSide := w, h
+	if shortSide > longSide {
+		shortSide, longSide = longSide, shortSide
+	}
+	switch {
+	case shortSide >= 2160 || longSide >= 3840:
+		return "4k"
+	case shortSide >= 1080 || longSide >= 1920:
+		return "1080p"
+	case shortSide >= 720 || longSide >= 1024:
+		return "720p"
+	default:
+		return "480p"
+	}
+}
+
+// resolveDoubaoRatio 优先读取 metadata.ratio / metadata.aspect_ratio，缺失时从标准 size 推导常见画幅比。
+func resolveDoubaoRatio(req *relaycommon.TaskSubmitReq) string {
+	if req == nil {
+		return ""
+	}
+	if req.Metadata != nil {
+		if r, ok := req.Metadata["ratio"].(string); ok && strings.TrimSpace(r) != "" {
+			return strings.TrimSpace(r)
+		}
+		if ar, ok := req.Metadata["aspect_ratio"].(string); ok && strings.TrimSpace(ar) != "" {
+			return strings.TrimSpace(ar)
+		}
+	}
+	w, h, ok := parseVideoSize(req.Size)
+	if !ok {
+		return ""
+	}
+	g := gcdInt(w, h)
+	rw, rh := w/g, h/g
+	switch fmt.Sprintf("%d:%d", rw, rh) {
+	case "16:9", "9:16", "1:1", "4:3", "3:4", "21:9":
+		return fmt.Sprintf("%d:%d", rw, rh)
+	default:
+		return ""
+	}
+}
+
+func parseVideoSize(raw string) (int, int, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "×", "x")
+	s = strings.ReplaceAll(s, "*", "x")
+	parts := strings.Split(s, "x")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	w, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
+	h, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if errW != nil || errH != nil || w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	return w, h, true
+}
+
+func gcdInt(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a <= 0 {
+		return 1
+	}
+	return a
 }
 
 // hasVideoInMetadata 直接检查 metadata 的 content 数组是否包含 video_url 条目，
@@ -302,8 +393,21 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq) (*
 		return nil, errors.Wrap(err, "unmarshal metadata failed")
 	}
 
-	if sec, _ := strconv.Atoi(req.Seconds); sec > 0 {
+	if strings.TrimSpace(r.Resolution) == "" {
+		if res := resolveDoubaoResolution(req); res != "" {
+			r.Resolution = res
+		}
+	}
+	if strings.TrimSpace(r.Ratio) == "" {
+		if ratio := resolveDoubaoRatio(req); ratio != "" {
+			r.Ratio = ratio
+		}
+	}
+
+	if sec, _ := strconv.Atoi(strings.TrimSpace(req.Seconds)); sec > 0 {
 		r.Duration = lo.ToPtr(dto.IntValue(sec))
+	} else if r.Duration == nil && req.Duration > 0 {
+		r.Duration = lo.ToPtr(dto.IntValue(req.Duration))
 	}
 
 	r.Content = lo.Reject(r.Content, func(c ContentItem, _ int) bool { return c.Type == "text" })
