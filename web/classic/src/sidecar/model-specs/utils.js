@@ -26,10 +26,27 @@ export const CAPABILITY_OPTIONS = [
   { value: 'tool-use', label: 'Tool Use' },
   { value: 'audio', label: 'Audio' },
   { value: 'image', label: 'Image' },
+  { value: 'image-generation', label: '图像生成' },
   { value: 'video', label: 'Video' },
   { value: 'search', label: 'Search' },
   { value: 'long-context', label: 'Long Context' },
 ];
+
+export function parseAllowedUserIDs(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  }
+  if (!raw || typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
 
 const CAPABILITY_LABEL_MAP = Object.fromEntries(
   CAPABILITY_OPTIONS.map((option) => [option.value, option.label])
