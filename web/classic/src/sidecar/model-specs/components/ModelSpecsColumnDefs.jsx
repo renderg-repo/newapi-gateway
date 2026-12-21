@@ -18,9 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
-import { Tag, Button, Space, Popconfirm } from '@douyinfe/semi-ui';
-import { IconEdit, IconDelete } from '@douyinfe/semi-icons';
-import { parseCapabilities, getCapabilityLabel } from '../utils';
+import { Tag, Button, Space, Popconfirm, Tooltip } from '@douyinfe/semi-ui';
+import { IconEdit, IconDelete, IconLock } from '@douyinfe/semi-icons';
+import { parseCapabilities, getCapabilityLabel, parseAllowedUserIDs } from '../utils';
 
 // 模拟翻译函数
 const defaultT = (key) => {
@@ -30,6 +30,8 @@ const defaultT = (key) => {
     '上下文长度': '上下文长度',
     '最大输出': '最大输出',
     '能力': '能力',
+    '访问权限': '访问权限',
+    '公开': '公开',
     '状态': '状态',
     '启用': '启用',
     '禁用': '禁用',
@@ -98,6 +100,40 @@ export const getModelSpecsColumnDefs = ({ t: propT, onEdit, onDelete }) => {
             ))}
             {caps.length > 3 && <Tag size='small' color='grey'>+{caps.length - 3}</Tag>}
           </div>
+        );
+      },
+    },
+    {
+      title: t('访问权限'),
+      dataIndex: 'visibility',
+      key: 'visibility',
+      width: 150,
+      render: (visibility, record) => {
+        const isPrivate = visibility === 'private';
+        if (!isPrivate) {
+          return (
+            <Tag color='green' size='small'>
+              {t('公开')}
+            </Tag>
+          );
+        }
+        const allowedUsers = Array.isArray(record.allowed_users)
+          ? record.allowed_users
+          : [];
+        const allowedIds = parseAllowedUserIDs(record.allowed_user_ids);
+        const count = allowedUsers.length > 0 ? allowedUsers.length : allowedIds.length;
+        const tooltipContent =
+          allowedUsers.length > 0
+            ? `白名单账号：${allowedUsers
+                .map((u) => u.username || u.display_name || `#${u.id}`)
+                .join('、')}（管理员默认可用）`
+            : '当前仅管理员可用（未添加普通白名单账号）';
+        return (
+          <Tooltip content={tooltipContent}>
+            <Tag color='orange' size='small' prefixIcon={<IconLock size='extra-small' />}>
+              隐藏 · 仅 {count} 人
+            </Tag>
+          </Tooltip>
         );
       },
     },
