@@ -266,6 +266,65 @@ export function useModelSpecsColumns(
       size: 120,
     },
 
+    // Visibility / Whitelist column
+    {
+      accessorKey: 'visibility',
+      meta: { label: '访问权限', mobileHidden: true },
+      header: '访问权限',
+      cell: ({ row }) => {
+        const isPrivate = row.original.visibility === 'private'
+        const allowedUsers = row.original.allowed_users ?? []
+        if (!isPrivate) {
+          return (
+            <StatusBadge
+              label='公开'
+              variant='neutral'
+              size='sm'
+              copyable={false}
+            />
+          )
+        }
+        const label = `隐藏 · 仅 ${allowedUsers.length} 人`
+        return (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger render={<div className='inline-flex cursor-help' />}>
+                <StatusBadge
+                  label={label}
+                  variant='warning'
+                  size='sm'
+                  copyable={false}
+                />
+              </TooltipTrigger>
+              <TooltipContent
+                side='top'
+                className='border-border bg-popover max-w-[280px] p-2 text-xs'
+              >
+                <p className='font-medium'>仅管理员及白名单账号可用</p>
+                {allowedUsers.length > 0 ? (
+                  <p className='text-muted-foreground mt-1 break-all'>
+                    {allowedUsers
+                      .map((u) =>
+                        u.display_name && u.display_name !== u.username
+                          ? `${u.username} (${u.display_name})`
+                          : u.username
+                      )
+                      .join('、')}
+                  </p>
+                ) : (
+                  <p className='text-muted-foreground mt-1'>
+                    暂未添加普通账号（仅管理员可用）
+                  </p>
+                )}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )
+      },
+      size: 135,
+      enableSorting: false,
+    },
+
     // Status column
     {
       accessorKey: 'status',

@@ -4,6 +4,15 @@ import { z } from 'zod'
 // Model Spec Types
 // ============================================================================
 
+export interface AllowedUserSummary {
+  id: number
+  username: string
+  display_name?: string
+  email?: string
+}
+
+export type ModelVisibility = 'public' | 'private'
+
 /**
  * Model spec entity from API (sidecar model_specs table)
  */
@@ -18,9 +27,28 @@ export interface ModelSpec {
   release_date?: string
   knowledge_cutoff?: string
   parameter_count?: string
+  visibility?: ModelVisibility
+  allowed_user_ids?: string
+  allowed_users?: AllowedUserSummary[]
   status: number
   created_time: number
   updated_time: number
+}
+
+export interface ModelSpecMutatePayload {
+  id?: number
+  model_name: string
+  context_length: number
+  max_output_tokens: number
+  capabilities: string[]
+  description?: string
+  icon?: string
+  release_date?: string
+  knowledge_cutoff?: string
+  parameter_count?: string
+  visibility: ModelVisibility
+  allowed_user_ids: number[]
+  status: number
 }
 
 /**
@@ -73,6 +101,8 @@ export const modelSpecFormSchema = z.object({
   release_date: z.string(),
   knowledge_cutoff: z.string(),
   parameter_count: z.string(),
+  visibility: z.enum(['public', 'private']),
+  allowed_user_ids: z.array(z.number()),
   status: z.boolean(),
 })
 
@@ -89,6 +119,7 @@ export const CAPABILITY_OPTIONS = [
   { value: 'tool-use', label: 'Tool Use' },
   { value: 'audio', label: 'Audio' },
   { value: 'image', label: 'Image' },
+  { value: 'image-generation', label: 'Image Generation' },
   { value: 'video', label: 'Video' },
   { value: 'search', label: 'Search' },
   { value: 'long-context', label: 'Long Context' },
