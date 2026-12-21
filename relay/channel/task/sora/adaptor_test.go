@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -88,6 +89,93 @@ func TestTaskAdaptor_EstimateBilling_OpenSourceModels(t *testing.T) {
 		ratios := adaptor.EstimateBilling(c, info)
 		if ratios["seconds"] != 6 {
 			t.Fatalf("expected seconds=6, got %v", ratios["seconds"])
+		}
+	})
+}
+
+func TestTaskAdaptor_AdjustBillingOnSubmit(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	t.Run("用户传1秒但上游实际钳位为2秒时按实际秒数校准", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "minimax-h3-1080p",
+			TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: constant.TaskActionTextGenerate},
+			PriceData: types.PriceData{
+				ModelPrice:  0.06,
+				UsePrice:    true,
+				Quota:       30000,
+				OtherRatios: map[string]float64{"seconds": 1, "size": 1},
+			},
+		}
+		taskData := []byte(`{"id":"video_1","status":"queued","seconds":"2","size":"1920x1080"}`)
+
+		adjusted := adaptor.AdjustBillingOnSubmit(info, taskData)
+		if adjusted == nil {
+			t.Fatalf("expected adjusted ratios, got nil")
+		}
+		if adjusted["seconds"] != 2 {
+			t.Fatalf("expected seconds=2, got %v", adjusted["seconds"])
+		}
+		if adjusted["size"] != 1 {
+			t.Fatalf("expected size=1 preserved, got %v", adjusted["size"])
+		}
+	})
+
+	t.Run("兼容数字与小数seconds且保留原有size倍率", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "sora-2-pro",
+			TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: constant.TaskActionTextGenerate},
+			PriceData: types.PriceData{
+				ModelPrice:  0.5,
+				UsePrice:    true,
+				Quota:       1666667,
+				OtherRatios: map[string]float64{"seconds": 4, "size": 1.666667},
+			},
+		}
+		taskData := []byte(`{"id":"video_2","status":"queued","seconds":8}`)
+
+		adjusted := adaptor.AdjustBillingOnSubmit(info, taskData)
+		if adjusted == nil || adjusted["seconds"] != 8 || adjusted["size"] != 1.666667 {
+			t.Fatalf("unexpected adjusted ratios: %+v", adjusted)
+		}
+	})
+
+	t.Run("上游返回与预估一致时返回nil不触发多余结算", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "minimax-h3-max",
+			TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: constant.TaskActionTextGenerate},
+			PriceData: types.PriceData{
+				OtherRatios: map[string]float64{"seconds": 5, "size": 1},
+			},
+		}
+		taskData := []byte(`{"id":"video_3","status":"queued","seconds":"5"}`)
+
+		if adjusted := adaptor.AdjustBillingOnSubmit(info, taskData); adjusted != nil {
+			t.Fatalf("expected nil when seconds unchanged, got %+v", adjusted)
+		}
+	})
+
+	t.Run("remix路径或上游未返回seconds时跳过调整", func(t *testing.T) {
+		remixInfo := &relaycommon.RelayInfo{
+			OriginModelName: "minimax-h3-1080p",
+			TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: constant.TaskActionRemix},
+			PriceData: types.PriceData{
+				OtherRatios: map[string]float64{"seconds": 5, "size": 1},
+			},
+		}
+		if adjusted := adaptor.AdjustBillingOnSubmit(remixInfo, []byte(`{"id":"v","seconds":"8"}`)); adjusted != nil {
+			t.Fatalf("expected nil for remix, got %+v", adjusted)
+		}
+
+		noSecInfo := &relaycommon.RelayInfo{
+			OriginModelName: "minimax-h3-1080p",
+			TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: constant.TaskActionTextGenerate},
+			PriceData: types.PriceData{
+				OtherRatios: map[string]float64{"seconds": 5, "size": 1},
+			},
+		}
+		if adjusted := adaptor.AdjustBillingOnSubmit(noSecInfo, []byte(`{"id":"v"}`)); adjusted != nil {
+			t.Fatalf("expected nil when seconds absent, got %+v", adjusted)
 		}
 	})
 }
