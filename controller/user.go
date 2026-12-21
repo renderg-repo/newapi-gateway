@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	sidecarModel "github.com/QuantumNous/new-api/sidecar/model"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -526,10 +527,17 @@ func GetUserModels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	userRole := c.GetInt("role")
+	if userRole == 0 && user.Id > 0 && model.IsAdmin(user.Id) {
+		userRole = common.RoleAdminUser
+	}
 	groups := service.GetUserUsableGroups(user.Group)
 	var models []string
 	for group := range groups {
 		for _, g := range model.GetGroupEnabledModels(group) {
+			if !sidecarModel.CanUserAccessModel(g, user.Id, userRole) {
+				continue
+			}
 			if !common.StringsContains(models, g) {
 				models = append(models, g)
 			}

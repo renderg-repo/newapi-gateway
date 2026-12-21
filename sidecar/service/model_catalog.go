@@ -256,6 +256,12 @@ func GetModelCatalog(vendorFilter string, capabilitiesFilter string) ([]CatalogM
 
 	result := make([]CatalogModel, 0, len(pricing))
 	for _, p := range pricing {
+		if spec, ok := specMap[p.ModelName]; ok && sidecarModel.NormalizeVisibility(spec.Visibility) == sidecarModel.VisibilityPrivate {
+			continue
+		}
+		if sidecarModel.IsModelPrivate(p.ModelName) {
+			continue
+		}
 		cm := buildCatalogModel(p, vendorMap)
 		if spec, ok := specMap[p.ModelName]; ok {
 			overlaySpec(&cm, spec)
@@ -318,7 +324,13 @@ func GetModelCatalogByName(modelName string) (*CatalogModel, error) {
 	cm := buildCatalogModel(*target, vendorMap)
 	spec, err := sidecarModel.GetModelSpecByModelName(modelName)
 	if err == nil && spec != nil {
+		if sidecarModel.NormalizeVisibility(spec.Visibility) == sidecarModel.VisibilityPrivate {
+			return nil, nil
+		}
 		overlaySpec(&cm, spec)
+	}
+	if sidecarModel.IsModelPrivate(modelName) {
+		return nil, nil
 	}
 
 	// 自动注入渠道派生的能力标签

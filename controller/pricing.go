@@ -5,6 +5,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	sidecarModel "github.com/QuantumNous/new-api/sidecar/model"
 
 	"github.com/gin-gonic/gin"
 )
@@ -42,8 +43,15 @@ func GetPricing(c *gin.Context) {
 		groupRatio[s] = f
 	}
 	var group string
+	var uid int
+	var userRole int
 	if exists {
-		user, err := model.GetUserCache(userId.(int))
+		uid = userId.(int)
+		userRole = c.GetInt("role")
+		if userRole == 0 && uid > 0 && model.IsAdmin(uid) {
+			userRole = common.RoleAdminUser
+		}
+		user, err := model.GetUserCache(uid)
 		if err == nil {
 			group = user.Group
 			for g := range groupRatio {
@@ -57,6 +65,15 @@ func GetPricing(c *gin.Context) {
 
 	usableGroup = service.GetUserUsableGroups(group)
 	pricing = filterPricingByUsableGroups(pricing, usableGroup)
+	if len(pricing) > 0 {
+		visible := make([]model.Pricing, 0, len(pricing))
+		for _, item := range pricing {
+			if sidecarModel.CanUserAccessModel(item.ModelName, uid, userRole) {
+				visible = append(visible, item)
+			}
+		}
+		pricing = visible
+	}
 	// check groupRatio contains usableGroup
 	for group := range ratio_setting.GetGroupRatioCopy() {
 		if _, ok := usableGroup[group]; !ok {
