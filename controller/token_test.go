@@ -539,3 +539,100 @@ func TestGetTokenKeyRequiresOwnershipAndReturnsFullKey(t *testing.T) {
 		t.Fatalf("unauthorized key response leaked raw token key: %s", unauthorizedRecorder.Body.String())
 	}
 }
+
+func TestUpdateTokenRestoresExhaustedStatusWhenQuotaIncreased(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+
+	// 场景 1：已耗尽令牌调高有限额度后自动恢复启用
+	exhaustedLimited := seedToken(t, db, 1, "exhausted-limited", "exh11234567890ab")
+	if err := db.Model(&model.Token{}).Where("id = ?", exhaustedLimited.Id).Updates(map[string]any{
+		"status":          common.TokenStatusExhausted,
+		"remain_quota":    0,
+		"unlimited_quota": false,
+	}).Error; err != nil {
+		t.Fatalf("failed to mark token exhausted: %v", err)
+	}
+
+	ctx1, rec1 := newAuthenticatedContext(t, http.MethodPut, "/api/token/", map[string]any{
+		"id":              exhaustedLimited.Id,
+		"name":            "exhausted-limited",
+		"expired_time":    -1,
+		"remain_quota":    500000,
+		"unlimited_quota": false,
+		"group":           "default",
+	}, 1)
+	UpdateToken(ctx1)
+	resp1 := decodeAPIResponse(t, rec1)
+	if !resp1.Success {
+		t.Fatalf("expected update to succeed, got: %s", resp1.Message)
+	}
+	var updated1 model.Token
+	if err := db.First(&updated1, exhaustedLimited.Id).Error; err != nil {
+		t.Fatalf("failed to reload token: %v", err)
+	}
+	if updated1.Status != common.TokenStatusEnabled {
+		t.Fatalf("expected status=%d after increasing quota, got %d", common.TokenStatusEnabled, updated1.Status)
+	}
+
+	// 场景 2：已耗尽令牌切换为无限额度后自动恢复启用
+	exhaustedUnlimited := seedToken(t, db, 1, "exhausted-unlimited", "exh21234567890ab")
+	if err := db.Model(&model.Token{}).Where("id = ?", exhaustedUnlimited.Id).Updates(map[string]any{
+		"status":          common.TokenStatusExhausted,
+		"remain_quota":    0,
+		"unlimited_quota": false,
+	}).Error; err != nil {
+		t.Fatalf("failed to mark token exhausted: %v", err)
+	}
+
+	ctx2, rec2 := newAuthenticatedContext(t, http.MethodPut, "/api/token/", map[string]any{
+		"id":              exhaustedUnlimited.Id,
+		"name":            "exhausted-unlimited",
+		"expired_time":    -1,
+		"remain_quota":    0,
+		"unlimited_quota": true,
+		"group":           "default",
+	}, 1)
+	UpdateToken(ctx2)
+	resp2 := decodeAPIResponse(t, rec2)
+	if !resp2.Success {
+		t.Fatalf("expected update to succeed, got: %s", resp2.Message)
+	}
+	var updated2 model.Token
+	if err := db.First(&updated2, exhaustedUnlimited.Id).Error; err != nil {
+		t.Fatalf("failed to reload token: %v", err)
+	}
+	if updated2.Status != common.TokenStatusEnabled {
+		t.Fatalf("expected status=%d after switching to unlimited, got %d", common.TokenStatusEnabled, updated2.Status)
+	}
+
+	// 场景 3：手动停用的令牌调高额度不应自动启用
+	disabledToken := seedToken(t, db, 1, "disabled-token", "dis31234567890ab")
+	if err := db.Model(&model.Token{}).Where("id = ?", disabledToken.Id).Updates(map[string]any{
+		"status":          common.TokenStatusDisabled,
+		"remain_quota":    0,
+		"unlimited_quota": false,
+	}).Error; err != nil {
+		t.Fatalf("failed to mark token disabled: %v", err)
+	}
+
+	ctx3, rec3 := newAuthenticatedContext(t, http.MethodPut, "/api/token/", map[string]any{
+		"id":              disabledToken.Id,
+		"name":            "disabled-token",
+		"expired_time":    -1,
+		"remain_quota":    500000,
+		"unlimited_quota": false,
+		"group":           "default",
+	}, 1)
+	UpdateToken(ctx3)
+	resp3 := decodeAPIResponse(t, rec3)
+	if !resp3.Success {
+		t.Fatalf("expected update to succeed, got: %s", resp3.Message)
+	}
+	var updated3 model.Token
+	if err := db.First(&updated3, disabledToken.Id).Error; err != nil {
+		t.Fatalf("failed to reload token: %v", err)
+	}
+	if updated3.Status != common.TokenStatusDisabled {
+		t.Fatalf("expected disabled token to remain disabled (%d), got %d", common.TokenStatusDisabled, updated3.Status)
+	}
+}
