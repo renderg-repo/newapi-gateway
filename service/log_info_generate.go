@@ -77,9 +77,25 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
 	appendBillingInfo(relayInfo, other)
+	appendOtherRatios(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendStreamStatus(relayInfo, other)
 	return other
+}
+
+func appendOtherRatios(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo == nil || other == nil || len(relayInfo.PriceData.OtherRatios) == 0 {
+		return
+	}
+	ratios := make(map[string]float64, len(relayInfo.PriceData.OtherRatios))
+	for k, v := range relayInfo.PriceData.OtherRatios {
+		if k != "" && v > 0 {
+			ratios[k] = v
+		}
+	}
+	if len(ratios) > 0 {
+		other["other_ratios"] = ratios
+	}
 }
 
 func appendParamOverrideInfo(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
