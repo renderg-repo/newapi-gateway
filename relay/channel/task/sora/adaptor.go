@@ -2,8 +2,10 @@ package sora
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -94,6 +96,43 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	return relaycommon.ValidateMultipartDirect(c, info)
 }
 
+// parsePositiveSeconds 解析秒数字符串（兼容整数与小数），无效或 <= 0 返回 0。
+func parsePositiveSeconds(raw string) float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+// parseResponseSeconds 从上游提交响应 JSON 中解析实际 seconds 字段（兼容字符串与数字）。
+func parseResponseSeconds(taskData []byte) float64 {
+	if len(taskData) == 0 {
+		return 0
+	}
+	var payload struct {
+		Seconds json.RawMessage `json:"seconds"`
+	}
+	if err := common.Unmarshal(taskData, &payload); err != nil || len(payload.Seconds) == 0 {
+		return 0
+	}
+	var secStr string
+	if err := common.Unmarshal(payload.Seconds, &secStr); err == nil {
+		return parsePositiveSeconds(secStr)
+	}
+	var secNum float64
+	if err := common.Unmarshal(payload.Seconds, &secNum); err == nil {
+		if !math.IsNaN(secNum) && !math.IsInf(secNum, 0) && secNum > 0 {
+			return secNum
+		}
+	}
+	return 0
+}
+
 // EstimateBilling 根据用户请求的 seconds 和 size 计算 OtherRatios。
 func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	// remix 路径的 OtherRatios 已在 ResolveOriginTask 中设置
@@ -108,9 +147,9 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 
 	isSoraModel := strings.HasPrefix(info.UpstreamModelName, "sora-2") || strings.HasPrefix(info.OriginModelName, "sora-2")
 
-	seconds, _ := strconv.Atoi(req.Seconds)
-	if seconds == 0 {
-		seconds = req.Duration
+	seconds := parsePositiveSeconds(req.Seconds)
+	if seconds <= 0 && req.Duration > 0 {
+		seconds = float64(req.Duration)
 	}
 	if seconds <= 0 {
 		if isSoraModel {
@@ -126,13 +165,45 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 	}
 
 	ratios := map[string]float64{
-		"seconds": float64(seconds),
+		"seconds": seconds,
 		"size":    1,
 	}
 	if isSoraModel && (size == "1792x1024" || size == "1024x1792") {
 		ratios["size"] = 1.666667
 	}
 	return ratios
+}
+
+// AdjustBillingOnSubmit 根据上游提交响应实际返回的 seconds 校准按秒计费倍率。
+// 当上游对时长做了下限/上限钳位（例如用户传 1 秒、上游实际生成 2 秒）时，
+// 返回更新后的 OtherRatios，由 RelayTaskSubmit 重算额度并在 SettleBilling 中补扣或退还差额。
+func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskData []byte) map[string]float64 {
+	if info == nil || info.Action == constant.TaskActionRemix {
+		return nil
+	}
+	if common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
+		return nil
+	}
+
+	actualSeconds := parseResponseSeconds(taskData)
+	if actualSeconds <= 0 {
+		return nil
+	}
+
+	estSeconds := info.PriceData.OtherRatios["seconds"]
+	if estSeconds > 0 && math.Abs(actualSeconds-estSeconds) < 1e-6 {
+		return nil
+	}
+
+	adjusted := make(map[string]float64, len(info.PriceData.OtherRatios)+1)
+	for k, v := range info.PriceData.OtherRatios {
+		adjusted[k] = v
+	}
+	if _, hasSize := adjusted["size"]; !hasSize {
+		adjusted["size"] = 1
+	}
+	adjusted["seconds"] = actualSeconds
+	return adjusted
 }
 
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
