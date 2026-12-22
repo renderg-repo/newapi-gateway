@@ -7,8 +7,9 @@ import (
 )
 
 func RegisterModelCatalogRoutes(apiRouter *gin.RouterGroup) {
-	// Public catalog endpoints (no auth required)
+	// Public catalog endpoints (optional user session auth for private model whitelist visibility)
 	catalogRoute := apiRouter.Group("/model-catalog")
+	catalogRoute.Use(middleware.TryUserAuth())
 	{
 		catalogRoute.GET("", controller.GetModelCatalog)
 		catalogRoute.GET("/", controller.GetModelCatalog)
