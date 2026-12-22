@@ -107,6 +107,7 @@ const BILLING_SECTIONS = [
         modelDefaults={getModelDefaults(settings)}
         groupDefaults={getGroupDefaults(settings)}
         toolPricesDefault={settings['tool_price_setting.prices']}
+        videoPricesDefault={settings['video_price_table.table']}
         visibleTabs={['groups']}
       />
     ),
