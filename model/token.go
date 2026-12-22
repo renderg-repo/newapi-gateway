@@ -511,3 +511,14 @@ func InvalidateUserTokensCache(userId int) error {
 	}
 	return firstErr
 }
+
+type UserTokenCounts struct {
+	Total   int64 `json:"total"`
+	Enabled int64 `json:"enabled"`
+}
+
+func CountUserTokenStatuses(userID int) (UserTokenCounts, error) {
+	var counts UserTokenCounts
+	err := DB.Model(&Token{}).Where("user_id = ?", userID).Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END),0) AS enabled", common.TokenStatusEnabled).Scan(&counts).Error
+	return counts, err
+}

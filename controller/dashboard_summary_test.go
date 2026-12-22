@@ -82,3 +82,27 @@ func TestDashboardTopUps(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboardTokenCounts(t *testing.T) {
+	db := dashboardDB(t, &model.Token{})
+	for i := 0; i < 14; i++ {
+		row := model.Token{UserId: 7, Status: common.TokenStatusEnabled, Key: string(rune('A' + i))}
+		if i >= 10 {
+			row.Status = common.TokenStatusDisabled
+		}
+		if i == 12 {
+			row.UserId = 8
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if i == 13 {
+			if err := db.Delete(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got, e := model.CountUserTokenStatuses(7); e != nil || got.Total != 12 || got.Enabled != 10 {
+		t.Fatalf("counts %v %v", got, e)
+	}
+}
