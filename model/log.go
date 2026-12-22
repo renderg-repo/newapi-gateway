@@ -381,7 +381,16 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 
 const logSearchCountLimit = 10000
 
-func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int64, modelName string, tokenName string, startIdx int, num int, group string, requestId string) (logs []*Log, total int64, err error) {
+type UserLogFilter struct {
+	UserID                         int
+	Type                           int
+	Start, End                     int64
+	Model, Token, Group, RequestID string
+}
+
+func (f UserLogFilter) query() (*gorm.DB, error) {
+	userId, logType, startTimestamp, endTimestamp := f.UserID, f.Type, f.Start, f.End
+	modelName, tokenName, group, requestId := f.Model, f.Token, f.Group, f.RequestID
 	var tx *gorm.DB
 	if logType == LogTypeUnknown {
 		tx = LOG_DB.Where("logs.user_id = ?", userId)
@@ -392,7 +401,7 @@ func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	if modelName != "" {
 		modelNamePattern, err := sanitizeLikePattern(modelName)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		tx = tx.Where("logs.model_name LIKE ? ESCAPE '!'", modelNamePattern)
 	}
@@ -411,12 +420,55 @@ func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	if group != "" {
 		tx = tx.Where("logs."+logGroupCol+" = ?", group)
 	}
+	return tx.Model(&Log{}), nil
+}
+
+type ConsumptionGroup struct {
+	ChannelID int    `json:"channel_id"`
+	ModelName string `json:"model_name"`
+	Requests  int64  `json:"requests"`
+	Quota     int64  `json:"quota"`
+	Tokens    int64  `json:"tokens"`
+	Timed     int64  `json:"timed"`
+	Seconds   int64  `json:"seconds"`
+}
+
+// Consumption excludes top-ups, failed requests and refunds, independently of list pagination.
+func (f UserLogFilter) Consumption() ([]ConsumptionGroup, error) {
+	f.Type = LogTypeConsume
+	tx, err := f.query()
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]ConsumptionGroup, 0)
+	err = tx.Select(`channel_id, model_name, COUNT(*) AS requests, COALESCE(SUM(quota),0) AS quota,
+ COALESCE(SUM(prompt_tokens),0)+COALESCE(SUM(completion_tokens),0) AS tokens,
+ SUM(CASE WHEN use_time>0 THEN 1 ELSE 0 END) AS timed,
+ SUM(CASE WHEN use_time>0 THEN use_time ELSE 0 END) AS seconds`).
+		Group("channel_id, model_name").Scan(&groups).Error
+	return groups, err
+}
+
+func (f UserLogFilter) Page(startIdx, num int, sortBy, direction string) (logs []*Log, total int64, err error) {
+	tx, err := f.query()
+	if err != nil {
+		return nil, 0, err
+	}
 	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
 	if err != nil {
 		common.SysError("failed to count user logs: " + err.Error())
 		return nil, 0, errors.New("查询日志失败")
 	}
-	err = tx.Order("logs.id desc").Limit(num).Offset(startIdx).Find(&logs).Error
+	order := "logs.id desc"
+	field := map[string]string{"tokens": "(COALESCE(prompt_tokens,0) + COALESCE(completion_tokens,0))", "cost": "quota"}[sortBy]
+	if field != "" {
+		if direction == "asc" {
+			order = field + " asc, logs.id desc"
+		} else {
+			order = field + " desc, logs.id desc"
+		}
+	}
+	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
 	if err != nil {
 		common.SysError("failed to search user logs: " + err.Error())
 		return nil, 0, errors.New("查询日志失败")
