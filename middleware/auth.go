@@ -158,10 +158,14 @@ func authHelper(c *gin.Context, minRole int) {
 
 func TryUserAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
-		session := sessions.Default(c)
-		id := session.Get("id")
-		if id != nil {
-			c.Set("id", id)
+		if _, ok := c.Get(sessions.DefaultKey); ok {
+			session := sessions.Default(c)
+			if id := session.Get("id"); id != nil {
+				c.Set("id", id)
+			}
+			if role := session.Get("role"); role != nil {
+				c.Set("role", role)
+			}
 		}
 		c.Next()
 	}

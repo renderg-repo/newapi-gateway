@@ -221,7 +221,32 @@ func injectRuntimeMetricSingle(cm *CatalogModel) {
 	cm.Status = "unknown"
 }
 
+func canCatalogViewerSeeModel(modelName string, spec *sidecarModel.ModelSpec, userID int, userRole int) bool {
+	if spec != nil && sidecarModel.NormalizeVisibility(spec.Visibility) == sidecarModel.VisibilityPrivate {
+		if userRole >= common.RoleAdminUser {
+			return true
+		}
+		if userID <= 0 {
+			return false
+		}
+		for _, allowedID := range sidecarModel.ParseAllowedUserIDs(spec.AllowedUserIDs) {
+			if allowedID == userID {
+				return true
+			}
+		}
+		return false
+	}
+	if sidecarModel.IsModelPrivate(modelName) {
+		return sidecarModel.CanUserAccessModel(modelName, userID, userRole)
+	}
+	return true
+}
+
 func GetModelCatalog(vendorFilter string, capabilitiesFilter string) ([]CatalogModel, error) {
+	return GetModelCatalogForUser(vendorFilter, capabilitiesFilter, 0, 0)
+}
+
+func GetModelCatalogForUser(vendorFilter string, capabilitiesFilter string, userID int, userRole int) ([]CatalogModel, error) {
 	pricing := model.GetPricing()
 	vendors := model.GetVendors()
 	vendorMap := make(map[int]model.PricingVendor)
@@ -256,14 +281,12 @@ func GetModelCatalog(vendorFilter string, capabilitiesFilter string) ([]CatalogM
 
 	result := make([]CatalogModel, 0, len(pricing))
 	for _, p := range pricing {
-		if spec, ok := specMap[p.ModelName]; ok && sidecarModel.NormalizeVisibility(spec.Visibility) == sidecarModel.VisibilityPrivate {
-			continue
-		}
-		if sidecarModel.IsModelPrivate(p.ModelName) {
+		spec := specMap[p.ModelName]
+		if !canCatalogViewerSeeModel(p.ModelName, spec, userID, userRole) {
 			continue
 		}
 		cm := buildCatalogModel(p, vendorMap)
-		if spec, ok := specMap[p.ModelName]; ok {
+		if spec != nil {
 			overlaySpec(&cm, spec)
 		}
 
@@ -303,6 +326,10 @@ func GetModelCatalog(vendorFilter string, capabilitiesFilter string) ([]CatalogM
 }
 
 func GetModelCatalogByName(modelName string) (*CatalogModel, error) {
+	return GetModelCatalogByNameForUser(modelName, 0, 0)
+}
+
+func GetModelCatalogByNameForUser(modelName string, userID int, userRole int) (*CatalogModel, error) {
 	pricing := model.GetPricing()
 	vendors := model.GetVendors()
 	vendorMap := make(map[int]model.PricingVendor)
@@ -323,14 +350,14 @@ func GetModelCatalogByName(modelName string) (*CatalogModel, error) {
 
 	cm := buildCatalogModel(*target, vendorMap)
 	spec, err := sidecarModel.GetModelSpecByModelName(modelName)
-	if err == nil && spec != nil {
-		if sidecarModel.NormalizeVisibility(spec.Visibility) == sidecarModel.VisibilityPrivate {
-			return nil, nil
-		}
-		overlaySpec(&cm, spec)
+	if err != nil {
+		spec = nil
 	}
-	if sidecarModel.IsModelPrivate(modelName) {
+	if !canCatalogViewerSeeModel(modelName, spec, userID, userRole) {
 		return nil, nil
+	}
+	if spec != nil {
+		overlaySpec(&cm, spec)
 	}
 
 	// 自动注入渠道派生的能力标签
