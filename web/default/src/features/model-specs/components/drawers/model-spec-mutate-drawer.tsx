@@ -35,8 +35,8 @@ import {
   searchUsersForWhitelist,
   updateModelSpec,
 } from '../../api'
-import { modelSpecsQueryKeys } from '../../lib/query-keys'
 import { parseCapabilities } from '../../lib'
+import { modelSpecsQueryKeys } from '../../lib/query-keys'
 import {
   CAPABILITY_OPTIONS,
   modelSpecFormSchema,
@@ -62,6 +62,10 @@ export function ModelSpecMutateDrawer({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [selectedUsers, setSelectedUsers] = useState<AllowedUserSummary[]>([])
   const [userKeyword, setUserKeyword] = useState('')
+  const [userPage, setUserPage] = useState(1)
+  const [searchVersion, setSearchVersion] = useState(0)
+  const [searchFailed, setSearchFailed] = useState(false)
+  const [moreUsers, setMoreUsers] = useState(false)
   const [searchingUsers, setSearchingUsers] = useState(false)
   const [searchResults, setSearchResults] = useState<AllowedUserSummary[]>([])
   const [enabledModels, setEnabledModels] = useState<string[]>([])
@@ -106,6 +110,7 @@ export function ModelSpecMutateDrawer({
       const initialIds = initialUsers.map((u) => u.id)
       setSelectedUsers(initialUsers)
       setUserKeyword('')
+      setUserPage(1)
       setSearchResults([])
       form.reset({
         model_name: currentRow.model_name,
@@ -124,6 +129,7 @@ export function ModelSpecMutateDrawer({
     } else if (open && !currentRow) {
       setSelectedUsers([])
       setUserKeyword('')
+      setUserPage(1)
       setSearchResults([])
       form.reset({
         model_name: '',
@@ -142,18 +148,38 @@ export function ModelSpecMutateDrawer({
     }
   }, [open, currentRow, form])
 
-  const handleSearchUsers = useCallback(async (kw?: string) => {
-    const query = (kw ?? userKeyword).trim()
-    setSearchingUsers(true)
-    try {
-      const users = await searchUsersForWhitelist(query)
-      setSearchResults(users)
-    } catch {
-      toast.error('搜索用户失败，请稍后重试')
-    } finally {
+  useEffect(() => {
+    const query = userKeyword.trim()
+    setSearchResults([])
+    setSearchFailed(false)
+    setMoreUsers(false)
+    if (!query || !open || visibility !== 'private') {
       setSearchingUsers(false)
+      return
     }
-  }, [userKeyword])
+    let cancelled = false
+    setSearchingUsers(true)
+    const timer = setTimeout(async () => {
+      try {
+        const result = await searchUsersForWhitelist(query, userPage)
+        if (cancelled) return
+        setSearchResults(result.items)
+        setMoreUsers(result.total > userPage * 20)
+      } catch {
+        if (!cancelled) setSearchFailed(true)
+      } finally {
+        if (!cancelled) setSearchingUsers(false)
+      }
+    }, 300)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [open, visibility, userKeyword, userPage, searchVersion])
+
+  const handleSearchUsers = () => {
+    setSearchVersion((v) => v + 1)
+  }
 
   const handleAddAllowedUser = useCallback(
     (user: AllowedUserSummary) => {
@@ -237,9 +263,7 @@ export function ModelSpecMutateDrawer({
           <SheetDescription>
             {isEditing
               ? t("Update model spec and click save when you're done.")
-              : t(
-                  'Add a new model spec to enrich model catalog display.'
-                )}
+              : t('Add a new model spec to enrich model catalog display.')}
           </SheetDescription>
         </SheetHeader>
 
@@ -251,7 +275,9 @@ export function ModelSpecMutateDrawer({
           >
             {/* Basic Information */}
             <div className='space-y-4'>
-              <h3 className='text-sm font-semibold'>{t('Basic Information')}</h3>
+              <h3 className='text-sm font-semibold'>
+                {t('Basic Information')}
+              </h3>
 
               <FormField
                 control={form.control}
@@ -383,15 +409,20 @@ export function ModelSpecMutateDrawer({
                             return (
                               <FormItem
                                 key={option.value}
-                                className='flex flex-row items-start space-x-2 space-y-0'
+                                className='flex flex-row items-start space-y-0 space-x-2'
                               >
                                 <FormControl>
                                   <Checkbox
-                                    checked={field.value?.includes(option.value)}
+                                    checked={field.value?.includes(
+                                      option.value
+                                    )}
                                     onCheckedChange={(checked) => {
                                       const current = field.value || []
                                       if (checked) {
-                                        field.onChange([...current, option.value])
+                                        field.onChange([
+                                          ...current,
+                                          option.value,
+                                        ])
                                       } else {
                                         field.onChange(
                                           current.filter(
@@ -496,7 +527,7 @@ export function ModelSpecMutateDrawer({
               />
 
               {visibility === 'private' && (
-                <div className='space-y-3 rounded-lg border bg-muted/30 p-4'>
+                <div className='bg-muted/30 space-y-3 rounded-lg border p-4'>
                   <div className='flex items-center justify-between'>
                     <Label className='text-sm font-medium'>
                       已授权账号（{selectedUsers.length}）
@@ -543,7 +574,10 @@ export function ModelSpecMutateDrawer({
                     <Input
                       placeholder='输入用户名、昵称、邮箱或账号 ID 搜索...'
                       value={userKeyword}
-                      onChange={(e) => setUserKeyword(e.target.value)}
+                      onChange={(e) => {
+                        setUserPage(1)
+                        setUserKeyword(e.target.value)
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault()
@@ -554,7 +588,7 @@ export function ModelSpecMutateDrawer({
                     <Button
                       type='button'
                       variant='outline'
-                      disabled={searchingUsers}
+                      disabled={searchingUsers || !userKeyword.trim()}
                       onClick={() => handleSearchUsers()}
                     >
                       {searchingUsers ? (
@@ -562,10 +596,19 @@ export function ModelSpecMutateDrawer({
                       ) : (
                         <Search className='mr-1.5 h-4 w-4' />
                       )}
-                      搜索
+                      {searchFailed ? t('Retry') : t('Search')}
                     </Button>
                   </div>
 
+                  {searchFailed && (
+                    <p role='alert'>{t('Failed to load users')}</p>
+                  )}
+                  {userKeyword.trim() &&
+                    !searchingUsers &&
+                    !searchFailed &&
+                    searchResults.length === 0 && (
+                      <p role='status'>{t('No Users Found')}</p>
+                    )}
                   {searchResults.length > 0 && (
                     <div className='bg-background max-h-48 divide-y overflow-y-auto rounded-md border'>
                       {searchResults.map((u) => {
@@ -614,6 +657,29 @@ export function ModelSpecMutateDrawer({
                       })}
                     </div>
                   )}
+                  {!searchingUsers &&
+                    !searchFailed &&
+                    (userPage > 1 || moreUsers) && (
+                      <div className='flex items-center justify-center gap-2'>
+                        <Button
+                          type='button'
+                          variant='outline'
+                          disabled={userPage === 1}
+                          onClick={() => setUserPage((v) => v - 1)}
+                        >
+                          {t('Previous page')}
+                        </Button>
+                        {userPage}
+                        <Button
+                          type='button'
+                          variant='outline'
+                          disabled={!moreUsers}
+                          onClick={() => setUserPage((v) => v + 1)}
+                        >
+                          {t('Next page')}
+                        </Button>
+                      </div>
+                    )}
                 </div>
               )}
             </div>
@@ -644,8 +710,7 @@ export function ModelSpecMutateDrawer({
 
         <SheetFooter className='grid grid-cols-2 gap-2 border-t px-4 py-3 sm:flex sm:px-6 sm:py-4'>
           <SheetClose
-            render={<Button variant='outline' disabled={isSubmitting} />
-            }
+            render={<Button variant='outline' disabled={isSubmitting} />}
           >
             {t('Cancel')}
           </SheetClose>

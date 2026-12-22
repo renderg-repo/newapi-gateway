@@ -85,6 +85,10 @@ const ModelSpecEditModal = ({
   const [isPrivate, setIsPrivate] = useState(false);
   const [allowedUsers, setAllowedUsers] = useState([]);
   const [userKeyword, setUserKeyword] = useState('');
+  const [userPage, setUserPage] = useState(1);
+  const [searchFailed, setSearchFailed] = useState(false);
+  const [moreUsers, setMoreUsers] = useState(false);
+  const [searchVersion, setSearchVersion] = useState(0);
   const [searchingUsers, setSearchingUsers] = useState(false);
   const [searchResults, setSearchResults] = useState([]);
   const capabilityOptions = useMemo(
@@ -177,6 +181,7 @@ const ModelSpecEditModal = ({
       setIsPrivate(editingSpec?.visibility === 'private');
       setAllowedUsers(buildInitialAllowedUsers(editingSpec));
       setUserKeyword('');
+      setUserPage(1);
       setSearchResults([]);
     }
   }, [visible, editingSpec?.id, buildInitialAllowedUsers]);
@@ -185,20 +190,25 @@ const ModelSpecEditModal = ({
   useEffect(() => {
     if (!visible || !isPrivate) return;
     const kw = userKeyword.trim();
+    setSearchResults([]);
+    setMoreUsers(false);
+    setSearchFailed(false);
     if (!kw) {
       setSearchResults([]);
       setSearchingUsers(false);
       return;
     }
     let cancelled = false;
+    setSearchingUsers(true);
     const timer = setTimeout(async () => {
-      setSearchingUsers(true);
       try {
         const res = await API.get('/api/user/search', {
-          params: { keyword: kw, p: 1, page_size: 20 },
+          params: { keyword: kw, p: userPage, page_size: 20 },
         });
         const items = res.data?.data?.items ?? res.data?.data ?? [];
-        if (!cancelled && Array.isArray(items)) {
+        if (res.data?.success === false || !Array.isArray(items)) throw new Error('search');
+        if (!cancelled) {
+          setMoreUsers(Number(res.data?.data?.total) > userPage * 20);
           setSearchResults(
             items.map((u) => ({
               id: Number(u.id),
@@ -210,6 +220,7 @@ const ModelSpecEditModal = ({
         }
       } catch {
         if (!cancelled) {
+          setSearchFailed(true);
           setSearchResults([]);
         }
       } finally {
@@ -223,7 +234,7 @@ const ModelSpecEditModal = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [visible, isPrivate, userKeyword]);
+  }, [visible, isPrivate, userKeyword, userPage, searchVersion]);
 
   const handleAddWhitelistUser = (user) => {
     setAllowedUsers((prev) => {
@@ -498,7 +509,7 @@ const ModelSpecEditModal = ({
 
                   <Input
                     value={userKeyword}
-                    onChange={setUserKeyword}
+                    onChange={(value) => { setUserPage(1); setUserKeyword(value); }}
                     prefix={<IconSearch />}
                     placeholder='输入用户名 / 手机号 / 昵称 / 邮箱 / ID 搜索添加...'
                     showClear
@@ -515,6 +526,13 @@ const ModelSpecEditModal = ({
                       {searchingUsers ? (
                         <div className='p-3 text-center'>
                           <Spin size='small' />
+                        </div>
+                      ) : searchFailed ? (
+                        <div role='alert' className='p-3 text-center'>
+                          {t('搜索失败')}
+                          <Button htmlType='button' theme='borderless' onClick={() => setSearchVersion((v) => v + 1)}>
+                            {t('重试')}
+                          </Button>
                         </div>
                       ) : searchResults.length === 0 ? (
                         <div className='p-3 text-center'>
@@ -578,6 +596,13 @@ const ModelSpecEditModal = ({
                             </div>
                           );
                         })
+                      )}
+                      {!searchingUsers && !searchFailed && (moreUsers || userPage > 1) && (
+                        <div className='flex items-center justify-center gap-2 p-2'>
+                          <Button htmlType='button' disabled={userPage === 1} onClick={() => setUserPage((v) => v - 1)}>{t('上一页')}</Button>
+                          {userPage}
+                          <Button htmlType='button' disabled={!moreUsers} onClick={() => setUserPage((v) => v + 1)}>{t('下一页')}</Button>
+                        </div>
                       )}
                     </div>
                   )}
