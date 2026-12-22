@@ -441,19 +441,35 @@ func extractModelNameFromGeminiPath(path string) string {
 
 // checkPrivateModelAccess 校验隐藏（私有）模型的账号白名单访问权限。
 // 公开模型纯内存 O(1) 放行；私有模型优先查白名单，未命中时仅对管理员（role >= RoleAdminUser）放行。
+// 同时剥离 -openai-compact 后缀校验原始模型名，避免 /v1/responses/compact 绕过私密模型拦截。
 func checkPrivateModelAccess(c *gin.Context, modelName string) bool {
-	matchName := ratio_setting.FormatMatchingModelName(modelName)
-	if !sidecarModel.IsModelPrivate(modelName) && !sidecarModel.IsModelPrivate(matchName) {
+	candidates := []string{modelName, ratio_setting.FormatMatchingModelName(modelName)}
+	suffix := ratio_setting.CompactModelSuffix
+	if len(modelName) > len(suffix) && strings.EqualFold(modelName[len(modelName)-len(suffix):], suffix) {
+		baseName := modelName[:len(modelName)-len(suffix)]
+		candidates = append(candidates, baseName, ratio_setting.FormatMatchingModelName(baseName))
+	}
+
+	isPrivate := false
+	for _, name := range candidates {
+		if sidecarModel.IsModelPrivate(name) {
+			isPrivate = true
+			break
+		}
+	}
+	if !isPrivate {
 		return true
 	}
+
 	userId := c.GetInt("id")
 	userRole := c.GetInt("role")
-	if sidecarModel.CanUserAccessModel(modelName, userId, userRole) &&
-		sidecarModel.CanUserAccessModel(matchName, userId, userRole) {
-		return true
-	}
 	if userRole == 0 && userId > 0 && model.IsAdmin(userId) {
 		return true
 	}
-	return false
+	for _, name := range candidates {
+		if !sidecarModel.CanUserAccessModel(name, userId, userRole) {
+			return false
+		}
+	}
+	return true
 }

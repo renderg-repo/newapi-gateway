@@ -31,6 +31,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
   createModelSpec,
+  getEnabledChannelModels,
   searchUsersForWhitelist,
   updateModelSpec,
 } from '../../api'
@@ -63,6 +64,7 @@ export function ModelSpecMutateDrawer({
   const [userKeyword, setUserKeyword] = useState('')
   const [searchingUsers, setSearchingUsers] = useState(false)
   const [searchResults, setSearchResults] = useState<AllowedUserSummary[]>([])
+  const [enabledModels, setEnabledModels] = useState<string[]>([])
 
   const form = useForm<ModelSpecFormValues>({
     resolver: zodResolver(modelSpecFormSchema),
@@ -83,6 +85,19 @@ export function ModelSpecMutateDrawer({
   })
 
   const visibility = form.watch('visibility')
+
+  useEffect(() => {
+    if (!open || isEditing) return
+    let cancelled = false
+    getEnabledChannelModels()
+      .then((models) => {
+        if (!cancelled) setEnabledModels(models)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [open, isEditing])
 
   // Reset form when drawer opens/closes or currentRow changes
   useEffect(() => {
@@ -246,11 +261,17 @@ export function ModelSpecMutateDrawer({
                     <FormLabel>{t('Model Name *')}</FormLabel>
                     <FormControl>
                       <Input
+                        list='model-spec-enabled-models'
                         placeholder={t('gpt-4, claude-3-opus, etc.')}
                         {...field}
                         disabled={isEditing}
                       />
                     </FormControl>
+                    <datalist id='model-spec-enabled-models'>
+                      {enabledModels.map((name) => (
+                        <option key={name} value={name} />
+                      ))}
+                    </datalist>
                     <FormDescription>
                       {t('The model name must match an existing pricing model')}
                     </FormDescription>

@@ -76,3 +76,13 @@ export async function searchUsersForWhitelist(
     email: u.email ? String(u.email) : undefined,
   }))
 }
+
+/**
+ * Fetch all enabled channel models (including private/unlisted models) for model spec creation
+ */
+export async function getEnabledChannelModels(): Promise<string[]> {
+  const res = await api.get('/api/channel/models_enabled')
+  const items = res.data?.data
+  if (!Array.isArray(items)) return []
+  return [...new Set(items.filter((m: unknown): m is string => typeof m === 'string' && m.trim().length > 0))].sort()
+}

@@ -117,17 +117,44 @@ const ModelSpecEditModal = ({
     return Array.from(map.values());
   }, []);
 
-  // 弹窗打开时加载已有模型列表
+  // 弹窗打开时加载所有已启用渠道模型（含隐藏/新接入模型），失败时降级公开目录
   useEffect(() => {
-    if (visible) {
-      API.get('/api/model-catalog').then((res) => {
+    if (!visible) return;
+    let cancelled = false;
+    const applyNames = (rawNames) => {
+      if (cancelled) return;
+      const merged = new Set(rawNames.filter((n) => typeof n === 'string' && n.trim()));
+      if (editingSpec?.model_name) {
+        merged.add(editingSpec.model_name);
+      }
+      const sorted = [...merged].sort();
+      setModelOptions(sorted.map((n) => ({ value: n, label: n })));
+    };
+    API.get('/api/channel/models_enabled')
+      .then((res) => {
         if (res.data?.success && Array.isArray(res.data.data)) {
-          const names = [...new Set(res.data.data.map((m) => m.model_name))].sort();
-          setModelOptions(names.map((n) => ({ value: n, label: n })));
+          applyNames(res.data.data);
+          return;
         }
+        return API.get('/api/model-catalog').then((fallback) => {
+          if (fallback.data?.success && Array.isArray(fallback.data.data)) {
+            applyNames(fallback.data.data.map((m) => m.model_name));
+          }
+        });
+      })
+      .catch(() => {
+        API.get('/api/model-catalog')
+          .then((fallback) => {
+            if (fallback.data?.success && Array.isArray(fallback.data.data)) {
+              applyNames(fallback.data.data.map((m) => m.model_name));
+            }
+          })
+          .catch(() => {});
       });
-    }
-  }, [visible]);
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, editingSpec?.model_name]);
 
   const getInitValues = () => ({
     model_name: editingSpec?.model_name || '',
@@ -308,9 +335,10 @@ const ModelSpecEditModal = ({
               <Form.Select
                 field='model_name'
                 label={t('模型名称')}
-                placeholder={t('请选择模型')}
+                placeholder={t('请选择或输入模型')}
                 disabled={isEdit}
                 filter
+                allowCreate
                 showSearchClear
                 style={{ width: '100%' }}
                 optionList={modelOptions}

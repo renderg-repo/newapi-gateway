@@ -14,10 +14,20 @@ import (
 
 // --- Public API ---
 
+func resolveOptionalCatalogViewer(c *gin.Context) (int, int) {
+	uid := c.GetInt("id")
+	userRole := c.GetInt("role")
+	if userRole == 0 && uid > 0 && model.DB != nil && model.IsAdmin(uid) {
+		userRole = common.RoleAdminUser
+	}
+	return uid, userRole
+}
+
 func GetModelCatalog(c *gin.Context) {
 	vendor := c.Query("vendor")
 	capabilities := c.Query("capabilities")
-	models, err := service.GetModelCatalog(vendor, capabilities)
+	uid, userRole := resolveOptionalCatalogViewer(c)
+	models, err := service.GetModelCatalogForUser(vendor, capabilities, uid, userRole)
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		return
@@ -31,7 +41,8 @@ func respondModelCatalogByName(c *gin.Context, modelName string) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
-	cm, err := service.GetModelCatalogByName(modelName)
+	uid, userRole := resolveOptionalCatalogViewer(c)
+	cm, err := service.GetModelCatalogByNameForUser(modelName, uid, userRole)
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		return
