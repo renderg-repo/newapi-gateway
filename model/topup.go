@@ -739,3 +739,16 @@ func RechargeAlipay(tradeNo string) (err error) {
 
 	return nil
 }
+
+// PaidTopUpTotal is the lifetime gross amount paid. The transaction list retains its own time window.
+func PaidTopUpTotal(userID int) (float64, error) {
+	var total float64
+	err := DB.Model(&TopUp{}).Where("user_id = ? AND status IN ?", userID, []string{common.TopUpStatusSuccess, "1"}).Select("COALESCE(SUM(money),0)").Scan(&total).Error
+	return total, err
+}
+
+func UserTopUpPaid(userID int, tradeNo string) (bool, error) {
+	var count int64
+	err := DB.Model(&TopUp{}).Where("user_id = ? AND trade_no = ? AND status IN ?", userID, tradeNo, []string{common.TopUpStatusSuccess, "1"}).Count(&count).Error
+	return count > 0, err
+}

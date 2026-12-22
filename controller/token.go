@@ -360,3 +360,12 @@ func GetTokenKeysBatch(c *gin.Context) {
 	}
 	common.ApiSuccess(c, gin.H{"keys": keysMap})
 }
+
+func GetUserTokenCounts(c *gin.Context) {
+	counts, err := model.CountUserTokenStatuses(c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, counts)
+}

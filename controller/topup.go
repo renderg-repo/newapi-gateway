@@ -512,3 +512,22 @@ func AdminCompleteTopUp(c *gin.Context) {
 	}
 	common.ApiSuccess(c, nil)
 }
+
+func GetUserTopUpSummary(c *gin.Context) {
+	id := c.GetInt("id")
+	if order := c.Query("trade_no"); order != "" {
+		paid, err := model.UserTopUpPaid(id, order)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"paid": paid})
+		return
+	}
+	total, err := model.PaidTopUpTotal(id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"total_paid": total})
+}

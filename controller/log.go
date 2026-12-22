@@ -32,17 +32,26 @@ func GetAllLogs(c *gin.Context) {
 	return
 }
 
+func userLogFilter(c *gin.Context) model.UserLogFilter {
+	typ, _ := strconv.Atoi(c.Query("type"))
+	start, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
+	end, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	return model.UserLogFilter{UserID: c.GetInt("id"), Type: typ, Start: start, End: end,
+		Model: c.Query("model_name"), Token: c.Query("token_name"), Group: c.Query("group"), RequestID: c.Query("request_id")}
+}
+
+func GetConsumptionSummary(c *gin.Context) {
+	groups, err := userLogFilter(c).Consumption()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, groups)
+}
+
 func GetUserLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	userId := c.GetInt("id")
-	logType, _ := strconv.Atoi(c.Query("type"))
-	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
-	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	tokenName := c.Query("token_name")
-	modelName := c.Query("model_name")
-	group := c.Query("group")
-	requestId := c.Query("request_id")
-	logs, total, err := model.GetUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), group, requestId)
+	logs, total, err := userLogFilter(c).Page(pageInfo.GetStartIdx(), pageInfo.GetPageSize(), c.Query("sort"), c.Query("direction"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
