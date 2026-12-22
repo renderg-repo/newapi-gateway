@@ -54,3 +54,31 @@ func TestDashboardConsumption(t *testing.T) {
 		t.Fatalf("unexpected empty result %v %v", g, e)
 	}
 }
+
+func TestDashboardTopUps(t *testing.T) {
+	db := dashboardDB(t, &model.TopUp{})
+	for i := 0; i < 23; i++ {
+		row := model.TopUp{UserId: 7, Status: common.TopUpStatusSuccess, Money: 50, CreateTime: 1, TradeNo: string(rune('A' + i))}
+		if i == 21 {
+			row.UserId = 8
+		}
+		if i == 22 {
+			row.Status = "failed"
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, e := model.PaidTopUpTotal(7); e != nil || got != 1050 {
+		t.Fatalf("total %v %v", got, e)
+	}
+	for _, tc := range []struct {
+		id    int
+		order string
+		want  bool
+	}{{7, "A", true}, {8, "A", false}, {7, "W", false}} {
+		if ok, e := model.UserTopUpPaid(tc.id, tc.order); e != nil || ok != tc.want {
+			t.Fatalf("order %v %v", ok, e)
+		}
+	}
+}
