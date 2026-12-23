@@ -125,3 +125,91 @@
 .sx-promo .sx-error[role='status']:not(:empty) {
   background: #ae3434;
 }
+
+.sx-promo .sx-model-picker {
+  padding: 0;
+  min-width: 0;
+  margin: 20px 0 0;
+  border: 0;
+}
+.sx-model-picker legend {
+  font-weight: 600;
+  padding: 0;
+}
+.sx-model-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 5px 0 8px;
+}
+.sx-promo .sx-model-tools input[type='search'] {
+  flex: 1 1 220px;
+  margin: 0 auto 0 0;
+  max-width: 410px;
+}
+.sx-model-tools span {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.sx-model-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 5px;
+  max-height: 206px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.sx-model-options:empty {
+  display: none;
+}
+.sx-model-options label {
+  cursor: pointer;
+  min-width: 0;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 9px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  border: 1px solid transparent;
+  overflow-wrap: anywhere;
+}
+.sx-model-options label:hover,
+.sx-model-options label:focus-within {
+  border-color: #3982e8;
+}
+.sx-model-options label.sx-picked {
+  background: color-mix(in srgb, #3982e8 12%, transparent);
+  border-color: color-mix(in srgb, #3982e8 43%, transparent);
+}
+.sx-model-options input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #2262cf;
+  cursor: pointer;
+}
+.sx-model-options small {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+}
+.sx-model-options p {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 12px;
+}
+.sx-model-note {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.sx-model-note b {
+  color: color-mix(in srgb, #ed664a 80%, currentColor);
+  margin-right: 6px;
+}
