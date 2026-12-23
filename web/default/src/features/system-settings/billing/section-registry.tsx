@@ -1,3 +1,4 @@
+import Marketing from './Marketing'
 import { parseCurrencyDisplayType } from '@/lib/currency'
 import { CheckinSettingsSection } from '../general/checkin-settings-section'
 import { PricingSection } from '../general/pricing-section'
@@ -55,6 +56,12 @@ const BILLING_SECTIONS = [
         }}
       />
     ),
+  },
+  {
+    id: 'marketing',
+    titleKey: '营销管理',
+    descriptionKey: '注册奖励与邀请活动',
+    build: () => <Marketing />,
   },
   {
     id: 'currency',

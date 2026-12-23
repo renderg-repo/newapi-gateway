@@ -36,6 +36,7 @@ import {
   Activity,
 } from 'lucide-react';
 
+import Marketing from './Marketing';
 import SystemSetting from '../../components/settings/SystemSetting';
 import { isRoot } from '../../helpers';
 import OtherSetting from '../../components/settings/OtherSetting';
@@ -67,6 +68,11 @@ const Setting = () => {
       ),
       content: <OperationSetting />,
       itemKey: 'operation',
+    });
+    panes.push({
+      tab: <span style={{display:'flex',alignItems:'center',gap:5}}><Activity size={18}/>{t('营销管理')}</span>,
+      content: <Marketing />,
+      itemKey: 'marketing',
     });
     panes.push({
       tab: (

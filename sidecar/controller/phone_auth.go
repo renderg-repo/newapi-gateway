@@ -196,7 +196,7 @@ func PhoneRegister(c *gin.Context) {
 		InviterId:   inviterId,
 	}
 
-	if err := user.Insert(inviterId); err != nil {
+	if err := user.RegisterVerifiedPhone(); err != nil {
 		common.ApiError(c, err)
 		return
 	}
