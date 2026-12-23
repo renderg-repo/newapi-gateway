@@ -77,6 +77,149 @@ function amount(
     </label>
   );
 }
+
+type ModelOption = { model_name: string; vendor_name?: string };
+
+function ModelPicker({ initial }: { initial: string }) {
+  const { t } = useTranslation();
+  const saved = Array.from(new Set(initial.split(/[,，\s]+/).filter(Boolean)));
+  const [selected, setSelected] = useState(saved);
+  const [search, setSearch] = useState('');
+  const [onlySelected, setOnlySelected] = useState(false);
+  const [catalog, setCatalog] = useState<ModelOption[]>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    // The campaign list is public. The admin client would include private models.
+    async function load() {
+      try {
+        const response = await fetch('/api/model-catalog', {
+          credentials: 'omit',
+          cache: 'no-store',
+          signal,
+        });
+        if (!response.ok) throw Error();
+        const result: { success: boolean; data: ModelOption[] } =
+          await response.json();
+        if (!result.success || !Array.isArray(result.data)) throw Error();
+        if (!signal.aborted) setCatalog(result.data);
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [retry]);
+  const options = new Map<string, string>();
+  for (const row of catalog || []) {
+    const id = row.model_name?.trim();
+    if (id && id.length <= 200 && !/[,，\s*]/.test(id))
+      options.set(id, row.vendor_name || '');
+  }
+  const savedSet = new Set(saved);
+  const keyword = search.trim().toLowerCase();
+  const ids = onlySelected
+    ? selected
+    : [
+        ...saved,
+        ...Array.from(options.keys())
+          .filter((id) => !savedSet.has(id))
+          .sort(),
+      ];
+  const shown = ids.filter((id) =>
+    (id + ' ' + (options.get(id) || '')).toLowerCase().includes(keyword),
+  );
+  return (
+    <fieldset className='sx-model-picker'>
+      <legend>{t('适用模型')}</legend>
+      <input type='hidden' name='models' value={selected.join(',')} />
+      <div className='sx-model-tools'>
+        <input
+          type='search'
+          aria-label={t('搜索模型或厂商')}
+          placeholder={t('搜索模型或厂商')}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.preventDefault();
+          }}
+        />
+        <button
+          type='button'
+          aria-pressed={onlySelected}
+          onClick={() => {
+            setSearch('');
+            setOnlySelected(!onlySelected);
+          }}
+        >
+          {t('仅看已选')}
+        </button>
+        <span aria-live='polite'>
+          {t('已选')} {selected.length} {t('项')}
+        </span>
+      </div>
+      {failed ? (
+        <div className='sx-model-note'>
+          {t('模型目录加载失败，已保留当前选择')}{' '}
+          <button
+            type='button'
+            onClick={() => {
+              setFailed(false);
+              setRetry((n) => n + 1);
+            }}
+          >
+            {t('重新加载')}
+          </button>
+        </div>
+      ) : (
+        !catalog && <p>{t('正在加载模型目录…')}</p>
+      )}
+      <div className='sx-model-options'>
+        {shown.map((id) => {
+          const checked = selected.includes(id);
+          return (
+            <label key={id} className={checked ? 'sx-picked' : ''}>
+              <input
+                type='checkbox'
+                checked={checked}
+                value={id}
+                disabled={!checked && selected.length >= 200}
+                onChange={() =>
+                  setSelected((prev) =>
+                    prev.includes(id)
+                      ? prev.filter((v) => v !== id)
+                      : [...prev, id],
+                  )
+                }
+              />
+              <span>{id}</span>
+              {catalog && !options.has(id) && (
+                <small>{t('不在公开目录')}</small>
+              )}
+            </label>
+          );
+        })}
+        {catalog && !shown.length && (
+          <p>
+            {keyword
+              ? t('没有匹配的模型')
+              : onlySelected
+                ? t('尚未选择模型')
+                : t('暂无公开模型')}
+          </p>
+        )}
+      </div>
+      <div className='sx-model-note'>
+        {!selected.length && <b>{t('请至少选择一个适用模型。')}</b>}
+        {selected.length >= 200 && <b>{t('最多可选 200 个模型。')}</b>}
+        {t('可勾选多个模型。活动开启后，所选模型 ID 将公开展示。')}
+      </div>
+    </fieldset>
+  );
+}
+
 export default function Marketing() {
   const { t } = useTranslation();
   const readError = t('读取失败，请刷新重试');
@@ -131,6 +274,7 @@ export default function Marketing() {
     e.preventDefault();
     if (!data) return;
     const f = new FormData(e.currentTarget);
+    if (!f.get('models')) return setError(t('请至少选择一个适用模型'));
     const config = {
       ...data.config,
       enabled: f.has('enabled'),
@@ -292,10 +436,7 @@ export default function Marketing() {
             />
           </label>
         </div>
-        <label>
-          {t('适用模型 ID（英文逗号分隔，活动开启时对外展示）')}
-          <input name='models' required defaultValue={c.models} />
-        </label>
+        <ModelPicker initial={c.models} />
         <footer>
           {t(
             '时间留空表示不设限。受邀新人可叠加两份奖励，邀请人达到上限后仅新人获奖。已发券不受规则变更影响，过期或撤销不返还预算。',
