@@ -41,7 +41,7 @@ type BillingSession struct {
 func (s *BillingSession) Settle(actualQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.settled {
+	if s.settled || s.refunded {
 		return nil
 	}
 	delta := actualQuota - s.preConsumedQuota
@@ -181,7 +181,7 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 // PreConsume — 统一预扣费入口（含信任额度旁路）
 // ---------------------------------------------------------------------------
 
-// 钱包路径只检查用户是否有余额，不做预扣款；测试可通过该变量注入模拟余额查询。
+// 普通钱包只检查余额，适用的代金券单独预留；测试可通过该变量注入模拟余额查询。
 var getUserQuotaForBilling = model.GetUserQuota
 
 // preConsume 执行预扣费：信任检查 -> 令牌预扣 -> 资金来源预扣。
@@ -224,6 +224,9 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		}
 		// TODO: model 层应定义哨兵错误（如 ErrNoActiveSubscription），用 errors.Is 替代字符串匹配
 		errMsg := err.Error()
+		if err == model.ErrVoucherBalance {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusPaymentRequired, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
 		if strings.Contains(errMsg, "no active subscription") || strings.Contains(errMsg, "subscription quota insufficient") {
 			return types.NewErrorWithStatusCode(fmt.Errorf("订阅额度不足或未配置订阅: %s", errMsg), types.ErrorCodeInsufficientUserQuota, http.StatusPaymentRequired, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
@@ -241,6 +244,9 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 func (s *BillingSession) reserveFunding(delta int) error {
 	switch funding := s.funding.(type) {
 	case *WalletFunding:
+		if funding.voucherModel != "" {
+			return funding.adjustVoucher(delta, true, false)
+		}
 		if err := model.DecreaseUserQuota(funding.userId, delta, false); err != nil {
 			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 		}
@@ -265,6 +271,12 @@ func (s *BillingSession) reserveFunding(delta int) error {
 func (s *BillingSession) rollbackFundingReserve(delta int) {
 	switch funding := s.funding.(type) {
 	case *WalletFunding:
+		if funding.voucherModel != "" {
+			if err := funding.adjustVoucher(-delta, false, false); err != nil {
+				common.SysLog(err.Error())
+			}
+			return
+		}
 		if err := model.IncreaseUserQuota(funding.userId, delta, false); err != nil {
 			common.SysLog("error rolling back wallet funding reserve: " + err.Error())
 		} else {
@@ -290,6 +302,9 @@ func (s *BillingSession) reserveToken(delta int) error {
 // shouldTrust 统一信任额度检查，适用于钱包和订阅。
 func (s *BillingSession) shouldTrust(c *gin.Context) bool {
 	// 异步任务（ForcePreConsume=true）必须预扣全额，不允许信任旁路
+	if wallet, ok := s.funding.(*WalletFunding); ok && wallet.voucherModel != "" {
+		return false
+	}
 	if s.relayInfo.ForcePreConsume {
 		return false
 	}
@@ -355,11 +370,27 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)
 
-	// 钱包路径仅校验用户是否有余额，不做预扣款；请求完成后由 SettleBilling 按实际消耗一次性扣除。
+	// 无适用券时保留现有钱包后付路径。有券时先预留，按实际用量结算。
 	tryWallet := func() (*BillingSession, *types.NewAPIError) {
 		userQuota, err := getUserQuotaForBilling(relayInfo.UserId, false)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+		}
+		wallet := &WalletFunding{userId: relayInfo.UserId}
+		reserve := 0
+		if relayInfo.ClientWs == nil && relayInfo.RelayFormat != types.RelayFormatOpenAIRealtime {
+			balance, err := model.VoucherBalanceFor(relayInfo.UserId, relayInfo.OriginModelName)
+			if err != nil {
+				return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+			}
+			if balance > 0 {
+				wallet.voucherModel = relayInfo.OriginModelName
+				userQuota += balance
+				reserve = min(max(1, preConsumedQuota), balance)
+				if relayInfo.ForcePreConsume {
+					reserve = max(1, preConsumedQuota)
+				}
+			}
 		}
 		if userQuota <= 0 {
 			return nil, types.NewErrorWithStatusCode(
@@ -371,11 +402,12 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 		session := &BillingSession{
 			relayInfo: relayInfo,
-			funding:   &WalletFunding{userId: relayInfo.UserId},
+			funding:   wallet,
 		}
-		if apiErr := session.preConsume(c, 0); apiErr != nil {
+		if apiErr := session.preConsume(c, reserve); apiErr != nil {
 			return nil, apiErr
 		}
+		relayInfo.VoucherReceipt = wallet.receipt
 		return session, nil
 	}
 
