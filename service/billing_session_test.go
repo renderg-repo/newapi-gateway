@@ -1,9 +1,11 @@
 package service
 
 import (
+	"github.com/QuantumNous/new-api/model"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -153,4 +155,30 @@ func TestBillingSessionZeroPreConsumeSettlesActualQuotaOnce(t *testing.T) {
 	// 结算后 Refund 不应触发退款
 	session.Refund(ctx)
 	require.Equal(t, 0, funding.refundCalls)
+}
+
+func TestVoucherSessionWithZeroCash(t *testing.T) {
+	truncate(t)
+	seedUser(t, 91, 0)
+	require.NoError(t, model.DB.Create(&model.Voucher{UserID: 91, GrantKey: "task", Face: 500, Remaining: 500, Models: "demo", ExpiresAt: time.Now().Unix() + 1000}).Error)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{UserId: 91, OriginModelName: "demo", IsPlayground: true, ForcePreConsume: true, UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}}
+	session, apiErr := NewBillingSession(ctx, info, 200)
+	require.Nil(t, apiErr)
+	require.Positive(t, info.VoucherReceipt)
+	require.NoError(t, session.Reserve(300))
+	require.NoError(t, session.Settle(250))
+	require.NoError(t, session.Settle(250))
+	n, err := model.VoucherBalanceFor(91, "demo")
+	require.NoError(t, err)
+	require.Equal(t, 250, n)
+	task := &model.Task{UserId: 91, Quota: 250, PrivateData: model.TaskPrivateData{VoucherReceipt: info.VoucherReceipt}}
+	require.NoError(t, taskAdjustFunding(task, -250))
+	require.ErrorIs(t, taskAdjustFunding(task, -250), model.ErrVoucherDuplicate)
+	n, err = model.VoucherBalanceFor(91, "demo")
+	require.NoError(t, err)
+	require.Equal(t, 500, n)
+	cash, err := model.GetUserQuota(91, true)
+	require.NoError(t, err)
+	require.Zero(t, cash)
 }
