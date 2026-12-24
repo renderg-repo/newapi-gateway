@@ -26,6 +26,14 @@ func SetVideoRouter(router *gin.Engine) {
 		apiVideoProxyRouter.GET("/videos/:task_id/content", controller.VideoProxy)
 	}
 
+	// Guest trial video stream proxy: registered outside gzip middleware for smooth MP4 streaming
+	guestVideoProxyRouter := router.Group("/api/guest")
+	guestVideoProxyRouter.Use(middleware.RouteTag("relay"))
+	guestVideoProxyRouter.Use(middleware.TryUserAuth())
+	{
+		guestVideoProxyRouter.GET("/videos/:task_id/content", controller.GetGuestVideoContent)
+	}
+
 	videoV1Router := router.Group("/v1")
 	videoV1Router.Use(middleware.RouteTag("relay"))
 	videoV1Router.Use(middleware.TokenAuth(), middleware.Distribute())

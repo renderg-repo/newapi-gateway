@@ -395,6 +395,16 @@ func SetApiRouter(router *gin.Engine) {
 			deploymentsRoute.DELETE("/:id", controller.DeleteDeployment)
 		}
 
+		// Guest trial & zero-token studio routes (/try)
+		guestRoute := apiRouter.Group("/guest")
+		{
+			guestRoute.GET("/quota", middleware.TryUserAuth(), controller.GetGuestQuota)
+			guestRoute.POST("/videos", middleware.TryUserAuth(), controller.CreateGuestVideo)
+			guestRoute.GET("/videos/:task_id", middleware.TryUserAuth(), controller.GetGuestVideo)
+			guestRoute.POST("/feedback", middleware.TryUserAuth(), controller.SubmitGuestFeedback)
+			guestRoute.POST("/claim", middleware.UserAuth(), controller.ClaimGuestTasks)
+		}
+
 		// Sidecar: phone authentication routes
 		sidecarRouter.RegisterPhoneAuthRoutes(apiRouter)
 

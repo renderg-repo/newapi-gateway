@@ -41,6 +41,12 @@ type PhoneRegisterRequest struct {
 	AffCode  string `json:"aff_code"`
 }
 
+type PhoneAuthRequest struct {
+	Phone   string `json:"phone" binding:"required"`
+	Code    string `json:"code" binding:"required"`
+	AffCode string `json:"aff_code"`
+}
+
 type PhoneBindRequest struct {
 	Phone string `json:"phone" binding:"required"`
 	Code  string `json:"code" binding:"required"`
@@ -53,6 +59,10 @@ type PhoneResetPasswordRequest struct {
 }
 
 func setupLogin(user *model.User, c *gin.Context) {
+	setupLoginWithExtra(user, c, nil)
+}
+
+func setupLoginWithExtra(user *model.User, c *gin.Context, extra map[string]any) {
 	session := sessions.Default(c)
 	session.Set("id", user.Id)
 	session.Set("username", user.Username)
@@ -64,17 +74,21 @@ func setupLogin(user *model.User, c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
 		return
 	}
+	data := map[string]any{
+		"id":           user.Id,
+		"username":     user.Username,
+		"display_name": user.DisplayName,
+		"role":         user.Role,
+		"status":       user.Status,
+		"group":        user.Group,
+	}
+	for k, v := range extra {
+		data[k] = v
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"message": "",
 		"success": true,
-		"data": map[string]any{
-			"id":           user.Id,
-			"username":     user.Username,
-			"display_name": user.DisplayName,
-			"role":         user.Role,
-			"status":       user.Status,
-			"group":        user.Group,
-		},
+		"data":    data,
 	})
 }
 
@@ -208,6 +222,74 @@ func PhoneRegister(c *gin.Context) {
 	}
 
 	setupLogin(&user, c)
+}
+
+// PhoneAuthOrRegister 手机号验证码一步登录或自动免密注册（新用户自动触发营销代金券发放）。
+func PhoneAuthOrRegister(c *gin.Context) {
+	if !common.SMSEnabled {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+
+	var req PhoneAuthRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	req.Phone = strings.TrimSpace(req.Phone)
+	if !validatePhone(req.Phone) {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+
+	if !common.VerifyCodeWithKey(req.Phone, req.Code, common.SMSVerificationPurpose) {
+		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+		return
+	}
+	common.DeleteKey(req.Phone, common.SMSVerificationPurpose)
+
+	existing := model.User{Phone: req.Phone}
+	err := existing.FillUserByPhone()
+	if err == nil {
+		if existing.Status != common.UserStatusEnabled {
+			common.ApiErrorI18n(c, i18n.MsgUserAccountDisabled)
+			return
+		}
+		setupLoginWithExtra(&existing, c, map[string]any{"is_new_user": false})
+		return
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		return
+	}
+
+	if !common.RegisterEnabled {
+		common.ApiErrorI18n(c, i18n.MsgUserRegisterDisabled)
+		return
+	}
+
+	username := req.Phone
+	if exist, _ := model.CheckUserExistOrDeleted(username, ""); exist {
+		username = "u" + req.Phone[len(req.Phone)-6:] + "_" + common.GetRandomString(4)
+	}
+	inviterId, _ := model.GetUserIdByAffCode(req.AffCode)
+	newUser := model.User{
+		Username:    username,
+		Password:    common.GetRandomString(16),
+		DisplayName: req.Phone,
+		Phone:       req.Phone,
+		Role:        common.RoleCommonUser,
+		InviterId:   inviterId,
+	}
+	if err := newUser.RegisterVerifiedPhone(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := newUser.FillUserByPhone(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	setupLoginWithExtra(&newUser, c, map[string]any{"is_new_user": true})
 }
 
 func PhoneBind(c *gin.Context) {

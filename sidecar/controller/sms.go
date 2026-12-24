@@ -14,7 +14,7 @@ const smsPasswordResetPurpose = "sr"
 
 type SendSMSRequest struct {
 	Phone       string `json:"phone" binding:"required"`
-	Type        string `json:"type" binding:"required,oneof=login register bind rebind reset"`
+	Type        string `json:"type" binding:"required,oneof=login register auth bind rebind reset"`
 	CaptchaId   string `json:"captcha_id"`
 	CaptchaCode string `json:"captcha_code"`
 }
@@ -63,6 +63,12 @@ func SendSMSCode(c *gin.Context) {
 	case "bind", "rebind":
 		if phoneExists {
 			common.ApiErrorI18n(c, i18n.MsgPhoneAlreadyBound)
+			return
+		}
+	case "auth":
+		// 一步登录/自动注册模式：若未注册且系统关闭注册，提前拦截避免白发短信
+		if !phoneExists && !common.RegisterEnabled {
+			common.ApiErrorI18n(c, i18n.MsgUserRegisterDisabled)
 			return
 		}
 	}
