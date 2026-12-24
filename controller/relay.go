@@ -155,8 +155,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	priceData, err := helper.ModelPriceHelper(c, relayInfo, tokens, meta)
 	if err != nil {
-		newAPIError = types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
-		return
+		if !c.GetBool("guest_trial") {
+			newAPIError = types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
+			return
+		}
+	}
+	if c.GetBool("guest_trial") {
+		priceData.FreeModel = true
+		priceData.QuotaToPreConsume = 0
+		relayInfo.PriceData = priceData
 	}
 
 	// common.SetContextKey(c, constant.ContextKeyTokenCountMeta, meta)

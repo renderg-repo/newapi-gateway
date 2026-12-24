@@ -1,10 +1,15 @@
 package controller
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,17 +23,21 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
 	sidecarService "github.com/QuantumNous/new-api/sidecar/service"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	GuestTrialCookieName  = "xinghai_guest_vid"
-	GuestTrialLimit       = 3
-	GuestIPDailyLimit     = 15
-	GuestSiteDailyLimit   = 200
-	guestCookieMaxAge     = 180 * 24 * 3600
-	guestMaxImageDataLen  = 14 * 1024 * 1024 // ~10MB 原图 base64 上限
-	guestSubmittingExpire = 3 * 60           // submitting 占位超时 3 分钟自动回收
+	GuestTrialCookieName     = "xinghai_guest_vid"
+	GuestTrialLimit          = 3
+	GuestIPDailyLimit        = 15
+	GuestSiteDailyLimit      = 200
+	GuestImageTrialLimit     = 3
+	GuestImageIPDailyLimit   = 20
+	GuestImageSiteDailyLimit = 400
+	guestCookieMaxAge        = 180 * 24 * 3600
+	guestMaxImageDataLen     = 14 * 1024 * 1024 // ~10MB 原图 base64 上限
+	guestSubmittingExpire    = 3 * 60           // submitting 占位超时 3 分钟自动回收
 )
 
 var (
@@ -48,9 +57,25 @@ var (
 		"ltx-2.5":          true,
 		"minimax-h3-max":   true,
 	}
+	// 严控仅允许自有 4090 开源图像模型（文生图 + 参考图编辑）
+	guestAllowedImageModels = []string{
+		"qwen-image-2.1-turbo",
+		"minimax-h3-image",
+	}
+	guestAllowedImageModelSet = map[string]bool{
+		"qwen-image-2.1-turbo": true,
+		"minimax-h3-image":     true,
+	}
 	guestAspectRatioSizeMap = map[string]string{
 		"16:9": "1280x720",
 		"9:16": "720x1280",
+		"4:3":  "1152x864",
+		"3:4":  "864x1152",
+		"1:1":  "1024x1024",
+	}
+	guestImageAspectRatioSizeMap = map[string]string{
+		"16:9": "1344x768",
+		"9:16": "768x1344",
 		"4:3":  "1152x864",
 		"3:4":  "864x1152",
 		"1:1":  "1024x1024",
@@ -274,6 +299,12 @@ func GetGuestQuota(c *gin.Context) {
 	ipUsed, _ := model.CountGuestIPUsedToday(c.ClientIP(), dayStart)
 	siteUsed, _ := model.CountGuestSiteUsedToday(dayStart)
 
+	imageUsed, _ := model.CountGuestUsedByKind(guestID, model.GuestTrialKindImage)
+	imageRemaining := GuestImageTrialLimit - int(imageUsed)
+	if imageRemaining < 0 {
+		imageRemaining = 0
+	}
+
 	remaining := GuestTrialLimit - int(used)
 	if remaining < 0 {
 		remaining = 0
@@ -328,6 +359,12 @@ func GetGuestQuota(c *gin.Context) {
 		"site_daily_remaining": siteRemaining,
 		"default_model":        guestAllowedVideoModels[0],
 		"models":               guestAllowedVideoModels,
+		"image_limit":          GuestImageTrialLimit,
+		"image_used":           imageUsed,
+		"image_remaining":      imageRemaining,
+		"image_default_model":  guestAllowedImageModels[0],
+		"image_edit_model":     "minimax-h3-image",
+		"image_models":         guestAllowedImageModels,
 		"captcha_enabled":      captchaEnabled,
 		"sms_enabled":          common.SMSEnabled,
 		"promo_active":         promoActive,
@@ -485,6 +522,7 @@ func CreateGuestVideo(c *gin.Context) {
 		placeholder = &model.GuestTrialTask{
 			GuestID:  guestID,
 			UserID:   0,
+			Kind:     model.GuestTrialKindVideo,
 			ClientIP: c.ClientIP(),
 			Source:   source,
 			Template: template,
@@ -506,6 +544,7 @@ func CreateGuestVideo(c *gin.Context) {
 		placeholder = &model.GuestTrialTask{
 			GuestID:  guestID,
 			UserID:   userCache.Id,
+			Kind:     model.GuestTrialKindVideo,
 			ClientIP: c.ClientIP(),
 			Source:   source,
 			Template: template,
@@ -771,4 +810,354 @@ func ClaimGuestTasks(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{"claimed": claimed})
+}
+
+type guestCreateImageReq struct {
+	Model       string `json:"model"`
+	Prompt      string `json:"prompt"`
+	Image       string `json:"image"`
+	AspectRatio string `json:"aspect_ratio"`
+	Size        string `json:"size"`
+	Template    string `json:"template"`
+	Source      string `json:"source"`
+}
+
+func decodeGuestImageDataURL(dataURL string) ([]byte, string, string, error) {
+	raw := strings.TrimSpace(dataURL)
+	mimeType := "image/jpeg"
+	ext := "jpg"
+	payload := raw
+	if strings.HasPrefix(raw, "data:") {
+		parts := strings.SplitN(raw, ",", 2)
+		if len(parts) != 2 {
+			return nil, "", "", fmt.Errorf("参考图数据格式无效")
+		}
+		header := strings.ToLower(parts[0])
+		payload = parts[1]
+		switch {
+		case strings.Contains(header, "image/png"):
+			mimeType = "image/png"
+			ext = "png"
+		case strings.Contains(header, "image/webp"):
+			mimeType = "image/webp"
+			ext = "webp"
+		default:
+			mimeType = "image/jpeg"
+			ext = "jpg"
+		}
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		data, err = base64.RawStdEncoding.DecodeString(payload)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("参考图编码无效，请重新上传")
+		}
+	}
+	if len(data) == 0 {
+		return nil, "", "", fmt.Errorf("参考图内容为空")
+	}
+	return data, mimeType, ext, nil
+}
+
+func generateGuestImageTaskID() string {
+	buf := make([]byte, 12)
+	_, _ = rand.Read(buf)
+	return "img_" + hex.EncodeToString(buf)
+}
+
+// CreateGuestImage 游客 3 次免登图片生成 + 已登录用户免 API 密钥生图直调（支持纯提示词文生图与参考图图生图）。
+func CreateGuestImage(c *gin.Context) {
+	_ = model.ExpireStaleSubmittingGuestTrials(time.Now().Unix() - guestSubmittingExpire)
+
+	var req guestCreateImageReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		guestTrialError(c, http.StatusBadRequest, "invalid_request", "请求参数格式不正确")
+		return
+	}
+
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	if req.Prompt == "" {
+		guestTrialError(c, http.StatusBadRequest, "prompt_required", "请输入提示词或选择一个室内风格模板")
+		return
+	}
+	if len(req.Prompt) > 2000 {
+		req.Prompt = req.Prompt[:2000]
+	}
+
+	req.Image = strings.TrimSpace(req.Image)
+	if len(req.Image) > guestMaxImageDataLen {
+		guestTrialError(c, http.StatusRequestEntityTooLarge, "image_too_large", "上传参考图过大，请控制在 10MB 以内")
+		return
+	}
+	isImageEdit := req.Image != ""
+
+	modelName := strings.TrimSpace(req.Model)
+	if modelName == "" {
+		if isImageEdit {
+			modelName = "minimax-h3-image"
+		} else {
+			modelName = guestAllowedImageModels[0]
+		}
+	}
+	if !guestAllowedImageModelSet[modelName] {
+		guestTrialError(c, http.StatusBadRequest, "model_not_allowed", "体验通道仅支持自有开源图像模型")
+		return
+	}
+	// 图生图参考编辑强制引导到支持参考图编辑的 minimax-h3-image
+	if isImageEdit && modelName == "qwen-image-2.1-turbo" {
+		modelName = "minimax-h3-image"
+	}
+
+	aspectRatio := strings.TrimSpace(req.AspectRatio)
+	size, ok := guestImageAspectRatioSizeMap[aspectRatio]
+	if !ok {
+		aspectRatio = "16:9"
+		size = guestImageAspectRatioSizeMap[aspectRatio]
+	}
+
+	template := strings.TrimSpace(req.Template)
+	if len(template) > 64 {
+		template = template[:64]
+	}
+	source := strings.TrimSpace(req.Source)
+	if len(source) > 64 {
+		source = source[:64]
+	}
+
+	guestID := ensureGuestID(c)
+	userCache, loggedIn := resolveSessionUser(c)
+
+	imgTaskID := generateGuestImageTaskID()
+	var placeholder *model.GuestTrialTask
+	usingGroup := "default"
+
+	if !loggedIn {
+		lock := getGuestLock(guestID + ":image")
+		lock.Lock()
+
+		active, err := model.CountGuestActiveByKind(guestID, model.GuestTrialKindImage)
+		if err != nil {
+			lock.Unlock()
+			guestTrialError(c, http.StatusInternalServerError, "db_error", "系统繁忙，请稍后再试")
+			return
+		}
+		if active > 0 {
+			lock.Unlock()
+			guestTrialError(c, http.StatusTooManyRequests, "guest_concurrent_limit", "当前已有图片正在生成中，请等待完成")
+			return
+		}
+
+		used, err := model.CountGuestUsedByKind(guestID, model.GuestTrialKindImage)
+		if err != nil {
+			lock.Unlock()
+			guestTrialError(c, http.StatusInternalServerError, "db_error", "系统繁忙，请稍后再试")
+			return
+		}
+		if used >= GuestImageTrialLimit {
+			lock.Unlock()
+			guestTrialError(c, http.StatusPaymentRequired, "guest_image_quota_exceeded", "您的 3 次免费生图体验已用完，请手机号一键登录领券继续")
+			return
+		}
+
+		dayStart := guestTodayStartUnix()
+		ipUsed, err := model.CountGuestIPUsedTodayByKind(c.ClientIP(), dayStart, model.GuestTrialKindImage)
+		if err != nil {
+			lock.Unlock()
+			guestTrialError(c, http.StatusInternalServerError, "db_error", "系统繁忙，请稍后再试")
+			return
+		}
+		if ipUsed >= GuestImageIPDailyLimit {
+			lock.Unlock()
+			guestTrialError(c, http.StatusPaymentRequired, "guest_ip_limit_exceeded", "当前网络今日免登生图次数已达上限，请手机号一键登录继续")
+			return
+		}
+
+		siteUsed, err := model.CountGuestSiteUsedTodayByKind(dayStart, model.GuestTrialKindImage)
+		if err != nil {
+			lock.Unlock()
+			guestTrialError(c, http.StatusInternalServerError, "db_error", "系统繁忙，请稍后再试")
+			return
+		}
+		if siteUsed >= GuestImageSiteDailyLimit {
+			lock.Unlock()
+			guestTrialError(c, http.StatusServiceUnavailable, "guest_site_limit_exceeded", "今日免登生图名额已满，登录后可使用专属算力通道")
+			return
+		}
+
+		placeholder = &model.GuestTrialTask{
+			GuestID:  guestID,
+			UserID:   0,
+			Kind:     model.GuestTrialKindImage,
+			TaskID:   imgTaskID,
+			ClientIP: c.ClientIP(),
+			Source:   source,
+			Template: template,
+			Model:    modelName,
+			Prompt:   req.Prompt,
+			Status:   model.GuestTrialStatusSubmitting,
+		}
+		if err := placeholder.Insert(); err != nil {
+			lock.Unlock()
+			guestTrialError(c, http.StatusInternalServerError, "db_error", "创建体验记录失败，请稍后重试")
+			return
+		}
+		lock.Unlock()
+	} else {
+		usingGroup = userCache.Group
+		if usingGroup == "" {
+			usingGroup = "default"
+		}
+		placeholder = &model.GuestTrialTask{
+			GuestID:  guestID,
+			UserID:   userCache.Id,
+			Kind:     model.GuestTrialKindImage,
+			TaskID:   imgTaskID,
+			ClientIP: c.ClientIP(),
+			Source:   source,
+			Template: template,
+			Model:    modelName,
+			Prompt:   req.Prompt,
+			Status:   model.GuestTrialStatusSubmitting,
+		}
+		_ = placeholder.Insert()
+	}
+
+	failPlaceholder := func(reason string) {
+		if placeholder != nil && placeholder.ID > 0 {
+			_ = model.UpdateGuestTrialTaskByID(placeholder.ID, map[string]any{
+				"status":      model.GuestTrialStatusFailed,
+				"fail_reason": reason,
+			})
+		}
+	}
+
+	// 按文生图 / 图生图构造转发给 Relay(RelayFormatOpenAIImage) 的标准请求
+	common.CleanupBodyStorage(c)
+	if isImageEdit {
+		imgBytes, mimeType, ext, err := decodeGuestImageDataURL(req.Image)
+		if err != nil {
+			failPlaceholder(err.Error())
+			guestTrialError(c, http.StatusBadRequest, "invalid_image", err.Error())
+			return
+		}
+		var mpBuf bytes.Buffer
+		writer := multipart.NewWriter(&mpBuf)
+		_ = writer.WriteField("model", modelName)
+		_ = writer.WriteField("prompt", req.Prompt)
+		_ = writer.WriteField("size", size)
+		_ = writer.WriteField("n", "1")
+		_ = writer.WriteField("response_format", "b64_json")
+
+		partHeader := make(textproto.MIMEHeader)
+		partHeader.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image"; filename="reference.%s"`, ext))
+		partHeader.Set("Content-Type", mimeType)
+		part, err := writer.CreatePart(partHeader)
+		if err != nil {
+			failPlaceholder("构建图片表单失败")
+			guestTrialError(c, http.StatusInternalServerError, "build_form_failed", "图片请求构建失败")
+			return
+		}
+		if _, err := part.Write(imgBytes); err != nil {
+			failPlaceholder("写入图片表单失败")
+			guestTrialError(c, http.StatusInternalServerError, "build_form_failed", "图片请求构建失败")
+			return
+		}
+		_ = writer.Close()
+
+		mpBytes := mpBuf.Bytes()
+		c.Request.URL.Path = "/v1/images/edits"
+		c.Request.URL.RawQuery = ""
+		c.Request.Body = io.NopCloser(bytes.NewReader(mpBytes))
+		c.Request.ContentLength = int64(len(mpBytes))
+		c.Request.MultipartForm = nil
+		c.Request.PostForm = nil
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+		c.Set("relay_mode", relayconstant.RelayModeImagesEdits)
+	} else {
+		genPayload := map[string]any{
+			"model":           modelName,
+			"prompt":          req.Prompt,
+			"size":            size,
+			"aspect_ratio":    aspectRatio,
+			"n":               1,
+			"response_format": "b64_json",
+		}
+		cleanBody, err := common.Marshal(genPayload)
+		if err != nil {
+			failPlaceholder("序列化请求失败")
+			guestTrialError(c, http.StatusInternalServerError, "marshal_failed", "请求构建失败")
+			return
+		}
+		c.Request.URL.Path = "/v1/images/generations"
+		c.Request.URL.RawQuery = ""
+		c.Set(common.KeyRequestBody, cleanBody)
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("relay_mode", relayconstant.RelayModeImagesGenerations)
+	}
+
+	c.Set("is_playground", true)
+	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
+
+	if loggedIn {
+		userCache.WriteContext(c)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
+		tempToken := &model.Token{
+			UserId:         userCache.Id,
+			Name:           "try-image-studio",
+			Group:          usingGroup,
+			UnlimitedQuota: true,
+		}
+		if err := middleware.SetupContextForToken(c, tempToken); err != nil {
+			failPlaceholder(err.Error())
+			return
+		}
+	} else {
+		c.Set("guest_trial", true)
+		c.Set("id", 0)
+		c.Set("token_id", 0)
+		c.Set("token_name", "guest-image-trial")
+		c.Set("token_unlimited_quota", true)
+		common.SetContextKey(c, constant.ContextKeyUserGroup, usingGroup)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, usingGroup)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, usingGroup)
+	}
+
+	channel, _, chErr := service.CacheGetRandomSatisfiedChannel(&service.RetryParam{
+		Ctx:        c,
+		ModelName:  modelName,
+		TokenGroup: usingGroup,
+		Retry:      common.GetPointer(0),
+	})
+	if chErr != nil || channel == nil {
+		reason := "当前图像算力节点暂不可用，请稍后再试"
+		if chErr != nil {
+			reason = chErr.Error()
+		}
+		failPlaceholder(reason)
+		guestTrialError(c, http.StatusServiceUnavailable, "channel_unavailable", "当前图像算力节点暂未在线或繁忙，本次不扣除体验次数，请稍后再试")
+		return
+	}
+	if setupErr := middleware.SetupContextForSelectedChannel(c, channel, modelName); setupErr != nil {
+		failPlaceholder(setupErr.Error())
+		guestTrialError(c, http.StatusServiceUnavailable, "channel_setup_failed", "图像算力通道初始化失败，本次不扣除体验次数")
+		return
+	}
+
+	// 将本次记录 ID 附在响应头，便于前端对生成结果提交 👍/👎 反馈
+	c.Header("X-Guest-Task-Id", imgTaskID)
+	c.Header("X-Guest-Model", modelName)
+	c.Header("Access-Control-Expose-Headers", "X-Guest-Task-Id, X-Guest-Model")
+
+	Relay(c, types.RelayFormatOpenAIImage)
+
+	if c.Writer.Status() >= http.StatusBadRequest {
+		failPlaceholder(fmt.Sprintf("图像生成失败（HTTP %d），已退还本次体验次数", c.Writer.Status()))
+		return
+	}
+
+	if placeholder != nil && placeholder.ID > 0 {
+		_ = model.UpdateGuestTrialTaskByID(placeholder.ID, map[string]any{
+			"status": model.GuestTrialStatusCompleted,
+		})
+	}
 }
