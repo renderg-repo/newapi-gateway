@@ -395,7 +395,7 @@ func SetApiRouter(router *gin.Engine) {
 			deploymentsRoute.DELETE("/:id", controller.DeleteDeployment)
 		}
 
-		// Guest trial & zero-token studio routes (/try)
+		// Guest trial & zero-token studio routes (/try & /dashboard/interior)
 		guestRoute := apiRouter.Group("/guest")
 		{
 			guestRoute.GET("/quota", middleware.TryUserAuth(), controller.GetGuestQuota)
@@ -404,6 +404,15 @@ func SetApiRouter(router *gin.Engine) {
 			guestRoute.GET("/videos/:task_id", middleware.TryUserAuth(), controller.GetGuestVideo)
 			guestRoute.POST("/feedback", middleware.TryUserAuth(), controller.SubmitGuestFeedback)
 			guestRoute.POST("/claim", middleware.UserAuth(), controller.ClaimGuestTasks)
+			guestRoute.POST("/event", middleware.TryUserAuth(), controller.TrackGuestEvent)
+		}
+
+		// Admin interior studio analytics & CSV export
+		interiorAnalyticsRoute := apiRouter.Group("/admin/interior-analytics")
+		interiorAnalyticsRoute.Use(middleware.AdminAuth())
+		{
+			interiorAnalyticsRoute.GET("/summary", controller.GetInteriorAnalyticsSummary)
+			interiorAnalyticsRoute.GET("/export", controller.ExportInteriorAnalyticsCSV)
 		}
 
 		// Sidecar: phone authentication routes

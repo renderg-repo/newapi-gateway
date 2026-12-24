@@ -16,18 +16,26 @@ const (
 	GuestTrialStatusFailed     = "failed"
 )
 
-// GuestTrialTask 记录独立体验页（/try）的游客试用与登录后直调任务。
+// GuestTrialTask 记录独立体验页（/try 与 /dashboard/interior）的游客试用与登录后直调任务。
 // 游客计数按 kind 与 status != 'failed' 实时聚合，任务提交或执行失败自动返还次数。
 type GuestTrialTask struct {
 	ID             uint   `json:"id" gorm:"primaryKey;autoIncrement"`
-	GuestID        string `json:"-" gorm:"type:varchar(64);index"`
+	GuestID        string `json:"guest_id" gorm:"type:varchar(64);index"`
 	UserID         int    `json:"user_id" gorm:"index"`
 	Kind           string `json:"kind" gorm:"type:varchar(20);index"`
+	Mode           string `json:"mode" gorm:"type:varchar(20);index"`
 	TaskID         string `json:"task_id" gorm:"type:varchar(191);index"`
-	ClientIP       string `json:"-" gorm:"type:varchar(64);index"`
-	Source         string `json:"source" gorm:"type:varchar(64)"`
-	Template       string `json:"template" gorm:"type:varchar(64)"`
+	ClientIP       string `json:"client_ip" gorm:"type:varchar(64);index"`
+	Source         string `json:"source" gorm:"type:varchar(64);index"`
+	Template       string `json:"template" gorm:"type:varchar(64);index"`
 	Model          string `json:"model" gorm:"type:varchar(128)"`
+	AspectRatio    string `json:"aspect_ratio" gorm:"type:varchar(16)"`
+	UsedSample     bool   `json:"used_sample" gorm:"default:false;index"`
+	IsGuestTrial   bool   `json:"is_guest_trial" gorm:"default:false;index"`
+	ClaimedAt      int64  `json:"claimed_at" gorm:"default:0;index"`
+	DurationMs     int64  `json:"duration_ms" gorm:"default:0"`
+	CompletedAt    int64  `json:"completed_at" gorm:"default:0"`
+	UserAgent      string `json:"user_agent" gorm:"type:varchar(255)"`
 	Prompt         string `json:"prompt" gorm:"type:text"`
 	Status         string `json:"status" gorm:"type:varchar(20);index"`
 	FailReason     string `json:"fail_reason" gorm:"type:text"`
@@ -35,6 +43,30 @@ type GuestTrialTask struct {
 	FeedbackReason string `json:"feedback_reason" gorm:"type:varchar(128)"`
 	CreatedAt      int64  `json:"created_at" gorm:"index"`
 	UpdatedAt      int64  `json:"updated_at"`
+}
+
+// GuestTrialEvent 记录效果图工坊全链路匿名与登录用户行为漏斗事件，供后期运营分析与导出。
+type GuestTrialEvent struct {
+	ID        uint   `json:"id" gorm:"primaryKey;autoIncrement"`
+	GuestID   string `json:"guest_id" gorm:"type:varchar(64);index"`
+	UserID    int    `json:"user_id" gorm:"index"`
+	ClientIP  string `json:"client_ip" gorm:"type:varchar(64);index"`
+	Source    string `json:"source" gorm:"type:varchar(64);index"`
+	Event     string `json:"event" gorm:"type:varchar(40);index"`
+	Tab       string `json:"tab" gorm:"type:varchar(20)"`
+	Template  string `json:"template" gorm:"type:varchar(64)"`
+	TaskID    string `json:"task_id" gorm:"type:varchar(191);index"`
+	Meta      string `json:"meta" gorm:"type:text"`
+	UserAgent string `json:"user_agent" gorm:"type:varchar(255)"`
+	Referer   string `json:"referer" gorm:"type:varchar(512)"`
+	CreatedAt int64  `json:"created_at" gorm:"index"`
+}
+
+func (e *GuestTrialEvent) Insert() error {
+	if e.CreatedAt == 0 {
+		e.CreatedAt = time.Now().Unix()
+	}
+	return DB.Create(e).Error
 }
 
 func (g *GuestTrialTask) Insert() error {
@@ -179,11 +211,14 @@ func ClaimGuestTrialTasks(guestID string, userID int) (int64, error) {
 				taskIDs = append(taskIDs, r.TaskID)
 			}
 		}
+		now := time.Now().Unix()
 		res := tx.Model(&GuestTrialTask{}).
 			Where("guest_id = ? AND user_id = 0", guestID).
 			Updates(map[string]any{
-				"user_id":    userID,
-				"updated_at": time.Now().Unix(),
+				"user_id":        userID,
+				"is_guest_trial": true,
+				"claimed_at":     now,
+				"updated_at":     now,
 			})
 		if res.Error != nil {
 			return res.Error
@@ -199,4 +234,69 @@ func ClaimGuestTrialTasks(guestID string, userID int) (int64, error) {
 		return nil
 	})
 	return claimed, err
+}
+
+func ListGuestTrialTasksForAnalytics(startUnix, endUnix int64, source string, limit int) ([]*GuestTrialTask, error) {
+	query := DB.Model(&GuestTrialTask{})
+	if startUnix > 0 {
+		query = query.Where("created_at >= ?", startUnix)
+	}
+	if endUnix > 0 {
+		query = query.Where("created_at <= ?", endUnix)
+	}
+	if source != "" {
+		query = query.Where("source = ?", source)
+	}
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	var list []*GuestTrialTask
+	err := query.Order("created_at DESC, id DESC").Find(&list).Error
+	return list, err
+}
+
+func ListGuestTrialEventsForAnalytics(startUnix, endUnix int64, source string, limit int) ([]*GuestTrialEvent, error) {
+	query := DB.Model(&GuestTrialEvent{})
+	if startUnix > 0 {
+		query = query.Where("created_at >= ?", startUnix)
+	}
+	if endUnix > 0 {
+		query = query.Where("created_at <= ?", endUnix)
+	}
+	if source != "" {
+		query = query.Where("source = ?", source)
+	}
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	var list []*GuestTrialEvent
+	err := query.Order("created_at DESC, id DESC").Find(&list).Error
+	return list, err
+}
+
+func ListDistinctInteriorSources() ([]string, error) {
+	sourceSet := make(map[string]struct{})
+	var taskSources []string
+	if err := DB.Model(&GuestTrialTask{}).Where("source != ''").Distinct().Pluck("source", &taskSources).Error; err != nil {
+		return nil, err
+	}
+	for _, s := range taskSources {
+		if s != "" {
+			sourceSet[s] = struct{}{}
+		}
+	}
+	var eventSources []string
+	if err := DB.Model(&GuestTrialEvent{}).Where("source != ''").Distinct().Pluck("source", &eventSources).Error; err != nil {
+		return nil, err
+	}
+	for _, s := range eventSources {
+		if s != "" {
+			sourceSet[s] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(sourceSet))
+	for s := range sourceSet {
+		out = append(out, s)
+	}
+	return out, nil
 }
