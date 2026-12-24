@@ -1,6 +1,7 @@
 import {
   LayoutDashboard,
   Activity,
+  BarChart3,
   Key,
   FileText,
   Wallet,
@@ -116,6 +117,11 @@ export function useSidebarData(): SidebarData {
             title: t('Users'),
             url: '/users',
             icon: Users,
+          },
+          {
+            title: t('效果图分析'),
+            url: '/interior-analytics',
+            icon: BarChart3,
           },
           {
             title: t('Redemption Codes'),
