@@ -22,6 +22,7 @@ func setupGuestTrialTestDB(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&model.GuestTrialTask{},
+		&model.GuestTrialEvent{},
 		&model.Task{},
 		&model.User{},
 		&model.VoucherCampaign{},
@@ -327,4 +328,147 @@ func TestGuestImageQuotaIndependentFromVideoAndRejectsPaidModels(t *testing.T) {
 	reqFb.AddCookie(guestCookie)
 	r.ServeHTTP(wFb, reqFb)
 	require.Equal(t, http.StatusOK, wFb.Code)
+}
+
+func TestInteriorAnalyticsTrackSummaryAndCSVExport(t *testing.T) {
+	setupGuestTrialTestDB(t)
+
+	r := gin.New()
+	r.POST("/api/guest/event", TrackGuestEvent)
+	r.GET("/api/admin/interior-analytics/summary", GetInteriorAnalyticsSummary)
+	r.GET("/api/admin/interior-analytics/export", ExportInteriorAnalyticsCSV)
+
+	guestCookie := &http.Cookie{Name: GuestTrialCookieName, Value: "11112222333344445555666677778888"}
+
+	// 1. 非法事件名应返回 400
+	badBody, _ := common.Marshal(map[string]any{"event": "unknown_evt"})
+	wBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/guest/event", bytes.NewReader(badBody))
+	reqBad.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(wBad, reqBad)
+	require.Equal(t, http.StatusBadRequest, wBad.Code)
+
+	// 2. 上报 page_view、download_result 与 auth_success 事件
+	for _, evPayload := range []map[string]any{
+		{"event": "page_view", "source": "render", "tab": "video"},
+		{"event": "download_result", "source": "render", "tab": "video", "task_id": "t_vid_1"},
+		{"event": "auth_success", "source": "render", "tab": "video", "meta": map[string]any{"is_new_user": true}},
+	} {
+		b, _ := common.Marshal(evPayload)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/guest/event", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "TestClient/1.0")
+		req.AddCookie(guestCookie)
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+	}
+
+	// 3. 写入视频与图片留底任务（包含真实图/示例图、耗时、认领与差评原因）
+	now := time.Now().Unix()
+	require.NoError(t, (&model.GuestTrialTask{
+		GuestID:      guestCookie.Value,
+		UserID:       99,
+		Kind:         model.GuestTrialKindVideo,
+		Mode:         "i2v",
+		TaskID:       "t_vid_1",
+		ClientIP:     "10.0.0.1",
+		Source:       "render",
+		Template:     "day_to_night",
+		Model:        "minimax-h3-1080p",
+		AspectRatio:  "16:9",
+		UsedSample:   false,
+		IsGuestTrial: true,
+		ClaimedAt:    now,
+		DurationMs:   68500,
+		CompletedAt:  now,
+		Prompt:       "=SUM(A1:A2) modern living room",
+		Status:       model.GuestTrialStatusCompleted,
+		Feedback:     "like",
+		CreatedAt:    now - 100,
+	}).Insert())
+	require.NoError(t, (&model.GuestTrialTask{
+		GuestID:        "99998888777766665555444433332222",
+		UserID:         0,
+		Kind:           model.GuestTrialKindImage,
+		Mode:           "img2img",
+		TaskID:         "img_1",
+		ClientIP:       "10.0.0.2",
+		Source:         "render",
+		Template:       "warm_night",
+		Model:          "minimax-h3-image",
+		AspectRatio:    "16:9",
+		UsedSample:     true,
+		IsGuestTrial:   true,
+		DurationMs:     42000,
+		CompletedAt:    now,
+		Prompt:         "day to night bedroom",
+		Status:         model.GuestTrialStatusCompleted,
+		Feedback:       "dislike",
+		FeedbackReason: "灯光/色调不自然",
+		CreatedAt:      now - 50,
+	}).Insert())
+
+	// 4. 校验聚合汇总接口
+	wSum := httptest.NewRecorder()
+	reqSum := httptest.NewRequest(http.MethodGet, "/api/admin/interior-analytics/summary?source=render", nil)
+	r.ServeHTTP(wSum, reqSum)
+	require.Equal(t, http.StatusOK, wSum.Code)
+
+	var sumResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Overview struct {
+				UV             int     `json:"uv"`
+				PageViews      int     `json:"page_views"`
+				TasksTotal     int     `json:"tasks_total"`
+				VideoTotal     int     `json:"video_total"`
+				ImageTotal     int     `json:"image_total"`
+				RealImageTasks int     `json:"real_image_tasks"`
+				SampleTasks    int     `json:"sample_tasks"`
+				Downloads      int     `json:"downloads"`
+				ConvertedUsers int     `json:"converted_users"`
+				Likes          int     `json:"likes"`
+				Dislikes       int     `json:"dislikes"`
+				AvgVideoSec    float64 `json:"avg_video_duration_sec"`
+			} `json:"overview"`
+			TemplateStats   []interiorTemplateStat       `json:"template_stats"`
+			FeedbackReasons []interiorFeedbackReasonStat `json:"feedback_reasons"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wSum.Body.Bytes(), &sumResp))
+	require.True(t, sumResp.Success)
+	require.Equal(t, 2, sumResp.Data.Overview.UV)
+	require.Equal(t, 1, sumResp.Data.Overview.PageViews)
+	require.Equal(t, 2, sumResp.Data.Overview.TasksTotal)
+	require.Equal(t, 1, sumResp.Data.Overview.VideoTotal)
+	require.Equal(t, 1, sumResp.Data.Overview.ImageTotal)
+	require.Equal(t, 1, sumResp.Data.Overview.RealImageTasks)
+	require.Equal(t, 1, sumResp.Data.Overview.SampleTasks)
+	require.Equal(t, 1, sumResp.Data.Overview.Downloads)
+	require.Equal(t, 1, sumResp.Data.Overview.ConvertedUsers)
+	require.Equal(t, 1, sumResp.Data.Overview.Likes)
+	require.Equal(t, 1, sumResp.Data.Overview.Dislikes)
+	require.InDelta(t, 68.5, sumResp.Data.Overview.AvgVideoSec, 0.1)
+	require.Len(t, sumResp.Data.TemplateStats, 2)
+	require.Len(t, sumResp.Data.FeedbackReasons, 1)
+	require.Equal(t, "灯光/色调不自然", sumResp.Data.FeedbackReasons[0].Reason)
+
+	// 5. 校验任务 CSV 导出（含 UTF-8 BOM 且防止 CSV 公式注入）
+	wCsvTasks := httptest.NewRecorder()
+	reqCsvTasks := httptest.NewRequest(http.MethodGet, "/api/admin/interior-analytics/export?type=tasks&source=render", nil)
+	r.ServeHTTP(wCsvTasks, reqCsvTasks)
+	require.Equal(t, http.StatusOK, wCsvTasks.Code)
+	csvBytes := wCsvTasks.Body.Bytes()
+	require.True(t, bytes.HasPrefix(csvBytes, []byte{0xEF, 0xBB, 0xBF}))
+	csvText := string(csvBytes[3:])
+	require.Contains(t, csvText, "day_to_night")
+	require.Contains(t, csvText, "'=SUM(A1:A2) modern living room")
+
+	// 6. 校验事件 CSV 导出
+	wCsvEvents := httptest.NewRecorder()
+	reqCsvEvents := httptest.NewRequest(http.MethodGet, "/api/admin/interior-analytics/export?type=events&source=render", nil)
+	r.ServeHTTP(wCsvEvents, reqCsvEvents)
+	require.Equal(t, http.StatusOK, wCsvEvents.Code)
+	require.Contains(t, string(wCsvEvents.Body.Bytes()), "download_result")
 }

@@ -209,10 +209,24 @@ func syncGuestTrialStatuses(records []*model.GuestTrialTask) map[string]*model.T
 		switch t.Status {
 		case model.TaskStatusSuccess:
 			if r.Status != model.GuestTrialStatusCompleted {
+				completedAt := t.FinishTime
+				if completedAt <= 0 {
+					completedAt = time.Now().Unix()
+				}
+				var durationMs int64
+				if t.FinishTime > 0 && t.SubmitTime > 0 && t.FinishTime >= t.SubmitTime {
+					durationMs = (t.FinishTime - t.SubmitTime) * 1000
+				} else if r.CreatedAt > 0 && completedAt >= r.CreatedAt {
+					durationMs = (completedAt - r.CreatedAt) * 1000
+				}
 				r.Status = model.GuestTrialStatusCompleted
+				r.CompletedAt = completedAt
+				r.DurationMs = durationMs
 				_ = model.UpdateGuestTrialTaskByID(r.ID, map[string]any{
-					"status":      model.GuestTrialStatusCompleted,
-					"fail_reason": "",
+					"status":       model.GuestTrialStatusCompleted,
+					"fail_reason":  "",
+					"completed_at": completedAt,
+					"duration_ms":  durationMs,
 				})
 			}
 		case model.TaskStatusFailure:
@@ -383,6 +397,7 @@ type guestCreateVideoReq struct {
 	Duration    int    `json:"duration"`
 	Template    string `json:"template"`
 	Source      string `json:"source"`
+	UsedSample  bool   `json:"used_sample"`
 }
 
 func guestTrialError(c *gin.Context, status int, code, msg string) {
@@ -454,6 +469,11 @@ func CreateGuestVideo(c *gin.Context) {
 
 	guestID := ensureGuestID(c)
 	userCache, loggedIn := resolveSessionUser(c)
+	userAgent := truncateString(c.GetHeader("User-Agent"), 255)
+	videoMode := "i2v"
+	if req.Image == "" {
+		videoMode = "t2v"
+	}
 
 	var placeholder *model.GuestTrialTask
 	usingGroup := "default"
@@ -520,15 +540,20 @@ func CreateGuestVideo(c *gin.Context) {
 		}
 
 		placeholder = &model.GuestTrialTask{
-			GuestID:  guestID,
-			UserID:   0,
-			Kind:     model.GuestTrialKindVideo,
-			ClientIP: c.ClientIP(),
-			Source:   source,
-			Template: template,
-			Model:    modelName,
-			Prompt:   req.Prompt,
-			Status:   model.GuestTrialStatusSubmitting,
+			GuestID:      guestID,
+			UserID:       0,
+			Kind:         model.GuestTrialKindVideo,
+			Mode:         videoMode,
+			ClientIP:     c.ClientIP(),
+			Source:       source,
+			Template:     template,
+			Model:        modelName,
+			AspectRatio:  aspectRatio,
+			UsedSample:   req.UsedSample,
+			IsGuestTrial: true,
+			UserAgent:    userAgent,
+			Prompt:       req.Prompt,
+			Status:       model.GuestTrialStatusSubmitting,
 		}
 		if err := placeholder.Insert(); err != nil {
 			lock.Unlock()
@@ -542,15 +567,20 @@ func CreateGuestVideo(c *gin.Context) {
 			usingGroup = "default"
 		}
 		placeholder = &model.GuestTrialTask{
-			GuestID:  guestID,
-			UserID:   userCache.Id,
-			Kind:     model.GuestTrialKindVideo,
-			ClientIP: c.ClientIP(),
-			Source:   source,
-			Template: template,
-			Model:    modelName,
-			Prompt:   req.Prompt,
-			Status:   model.GuestTrialStatusSubmitting,
+			GuestID:      guestID,
+			UserID:       userCache.Id,
+			Kind:         model.GuestTrialKindVideo,
+			Mode:         videoMode,
+			ClientIP:     c.ClientIP(),
+			Source:       source,
+			Template:     template,
+			Model:        modelName,
+			AspectRatio:  aspectRatio,
+			UsedSample:   req.UsedSample,
+			IsGuestTrial: false,
+			UserAgent:    userAgent,
+			Prompt:       req.Prompt,
+			Status:       model.GuestTrialStatusSubmitting,
 		}
 		_ = placeholder.Insert()
 	}
@@ -820,6 +850,15 @@ type guestCreateImageReq struct {
 	Size        string `json:"size"`
 	Template    string `json:"template"`
 	Source      string `json:"source"`
+	UsedSample  bool   `json:"used_sample"`
+}
+
+func truncateString(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
 }
 
 func decodeGuestImageDataURL(dataURL string) ([]byte, string, string, error) {
@@ -926,6 +965,12 @@ func CreateGuestImage(c *gin.Context) {
 
 	guestID := ensureGuestID(c)
 	userCache, loggedIn := resolveSessionUser(c)
+	userAgent := truncateString(c.GetHeader("User-Agent"), 255)
+	imageMode := "txt2img"
+	if isImageEdit {
+		imageMode = "img2img"
+	}
+	reqStartedAt := time.Now()
 
 	imgTaskID := generateGuestImageTaskID()
 	var placeholder *model.GuestTrialTask
@@ -985,16 +1030,21 @@ func CreateGuestImage(c *gin.Context) {
 		}
 
 		placeholder = &model.GuestTrialTask{
-			GuestID:  guestID,
-			UserID:   0,
-			Kind:     model.GuestTrialKindImage,
-			TaskID:   imgTaskID,
-			ClientIP: c.ClientIP(),
-			Source:   source,
-			Template: template,
-			Model:    modelName,
-			Prompt:   req.Prompt,
-			Status:   model.GuestTrialStatusSubmitting,
+			GuestID:      guestID,
+			UserID:       0,
+			Kind:         model.GuestTrialKindImage,
+			Mode:         imageMode,
+			TaskID:       imgTaskID,
+			ClientIP:     c.ClientIP(),
+			Source:       source,
+			Template:     template,
+			Model:        modelName,
+			AspectRatio:  aspectRatio,
+			UsedSample:   req.UsedSample,
+			IsGuestTrial: true,
+			UserAgent:    userAgent,
+			Prompt:       req.Prompt,
+			Status:       model.GuestTrialStatusSubmitting,
 		}
 		if err := placeholder.Insert(); err != nil {
 			lock.Unlock()
@@ -1008,16 +1058,21 @@ func CreateGuestImage(c *gin.Context) {
 			usingGroup = "default"
 		}
 		placeholder = &model.GuestTrialTask{
-			GuestID:  guestID,
-			UserID:   userCache.Id,
-			Kind:     model.GuestTrialKindImage,
-			TaskID:   imgTaskID,
-			ClientIP: c.ClientIP(),
-			Source:   source,
-			Template: template,
-			Model:    modelName,
-			Prompt:   req.Prompt,
-			Status:   model.GuestTrialStatusSubmitting,
+			GuestID:      guestID,
+			UserID:       userCache.Id,
+			Kind:         model.GuestTrialKindImage,
+			Mode:         imageMode,
+			TaskID:       imgTaskID,
+			ClientIP:     c.ClientIP(),
+			Source:       source,
+			Template:     template,
+			Model:        modelName,
+			AspectRatio:  aspectRatio,
+			UsedSample:   req.UsedSample,
+			IsGuestTrial: false,
+			UserAgent:    userAgent,
+			Prompt:       req.Prompt,
+			Status:       model.GuestTrialStatusSubmitting,
 		}
 		_ = placeholder.Insert()
 	}
@@ -1156,8 +1211,12 @@ func CreateGuestImage(c *gin.Context) {
 	}
 
 	if placeholder != nil && placeholder.ID > 0 {
+		completedAt := time.Now().Unix()
+		durationMs := time.Since(reqStartedAt).Milliseconds()
 		_ = model.UpdateGuestTrialTaskByID(placeholder.ID, map[string]any{
-			"status": model.GuestTrialStatusCompleted,
+			"status":       model.GuestTrialStatusCompleted,
+			"completed_at": completedAt,
+			"duration_ms":  durationMs,
 		})
 	}
 }
