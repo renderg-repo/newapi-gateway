@@ -320,6 +320,10 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) {
+	if ctx.GetBool("guest_trial") || relayInfo.UserId <= 0 {
+		model.UpdateChannelUsedQuota(relayInfo.ChannelId, 0)
+		return
+	}
 	originUsage := usage
 	if usage == nil {
 		extraContent = append(extraContent, "上游无计费信息")

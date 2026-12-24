@@ -224,3 +224,107 @@ func TestGuestTrialIPLimitDoesNotBlockDifferentDevicesUntilCap(t *testing.T) {
 	require.Equal(t, http.StatusPaymentRequired, w.Code)
 	require.Contains(t, w.Body.String(), "guest_ip_limit_exceeded")
 }
+
+func TestGuestImageQuotaIndependentFromVideoAndRejectsPaidModels(t *testing.T) {
+	setupGuestTrialTestDB(t)
+
+	r := gin.New()
+	r.GET("/api/guest/quota", GetGuestQuota)
+	r.POST("/api/guest/images", CreateGuestImage)
+	r.POST("/api/guest/feedback", SubmitGuestFeedback)
+
+	guestCookie := &http.Cookie{Name: GuestTrialCookieName, Value: "11223344556677889900aabbccddeeff"}
+	now := time.Now().Unix()
+
+	// 先填满 3 条视频试用记录
+	for i := 1; i <= 3; i++ {
+		rec := &model.GuestTrialTask{
+			GuestID:   guestCookie.Value,
+			UserID:    0,
+			Kind:      model.GuestTrialKindVideo,
+			TaskID:    "task_vid_full_" + string(rune('0'+i)),
+			ClientIP:  "127.0.0.1",
+			Model:     "minimax-h3-1080p",
+			Prompt:    "living room",
+			Status:    model.GuestTrialStatusCompleted,
+			CreatedAt: now,
+		}
+		require.NoError(t, rec.Insert())
+	}
+
+	// 1. 视频已满 3 次，但图片仍独立享有 3/3 次
+	wQuota := httptest.NewRecorder()
+	reqQuota := httptest.NewRequest(http.MethodGet, "/api/guest/quota", nil)
+	reqQuota.AddCookie(guestCookie)
+	r.ServeHTTP(wQuota, reqQuota)
+	require.Equal(t, http.StatusOK, wQuota.Code)
+
+	var qr struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Remaining      int `json:"remaining"`
+			ImageLimit     int `json:"image_limit"`
+			ImageUsed      int `json:"image_used"`
+			ImageRemaining int `json:"image_remaining"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wQuota.Body.Bytes(), &qr))
+	require.True(t, qr.Success)
+	require.Equal(t, 0, qr.Data.Remaining)
+	require.Equal(t, GuestImageTrialLimit, qr.Data.ImageLimit)
+	require.Equal(t, 0, qr.Data.ImageUsed)
+	require.Equal(t, 3, qr.Data.ImageRemaining)
+
+	// 2. 拒绝非白名单图像模型（如 dall-e-3）
+	badModelBody, _ := common.Marshal(map[string]any{
+		"model":  "dall-e-3",
+		"prompt": "modern living room",
+	})
+	wBad := httptest.NewRecorder()
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/guest/images", bytes.NewReader(badModelBody))
+	reqBad.Header.Set("Content-Type", "application/json")
+	reqBad.AddCookie(guestCookie)
+	r.ServeHTTP(wBad, reqBad)
+	require.Equal(t, http.StatusBadRequest, wBad.Code)
+	require.Contains(t, wBad.Body.String(), "model_not_allowed")
+
+	// 3. 写入 3 条图片成功记录后，第 4 次请求返回 402 guest_image_quota_exceeded
+	for i := 1; i <= 3; i++ {
+		rec := &model.GuestTrialTask{
+			GuestID:   guestCookie.Value,
+			UserID:    0,
+			Kind:      model.GuestTrialKindImage,
+			TaskID:    "img_done_" + string(rune('0'+i)),
+			ClientIP:  "127.0.0.1",
+			Model:     "qwen-image-2.1-turbo",
+			Prompt:    "现代极简客厅",
+			Status:    model.GuestTrialStatusCompleted,
+			CreatedAt: now,
+		}
+		require.NoError(t, rec.Insert())
+	}
+
+	overBody, _ := common.Marshal(map[string]any{
+		"model":  "qwen-image-2.1-turbo",
+		"prompt": "现代极简客厅第4次",
+	})
+	wOver := httptest.NewRecorder()
+	reqOver := httptest.NewRequest(http.MethodPost, "/api/guest/images", bytes.NewReader(overBody))
+	reqOver.Header.Set("Content-Type", "application/json")
+	reqOver.AddCookie(guestCookie)
+	r.ServeHTTP(wOver, reqOver)
+	require.Equal(t, http.StatusPaymentRequired, wOver.Code)
+	require.Contains(t, wOver.Body.String(), "guest_image_quota_exceeded")
+
+	// 4. 图片记录可正常提交反馈
+	fbBody, _ := common.Marshal(map[string]any{
+		"task_id":  "img_done_1",
+		"feedback": "like",
+	})
+	wFb := httptest.NewRecorder()
+	reqFb := httptest.NewRequest(http.MethodPost, "/api/guest/feedback", bytes.NewReader(fbBody))
+	reqFb.Header.Set("Content-Type", "application/json")
+	reqFb.AddCookie(guestCookie)
+	r.ServeHTTP(wFb, reqFb)
+	require.Equal(t, http.StatusOK, wFb.Code)
+}
