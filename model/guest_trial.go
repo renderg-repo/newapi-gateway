@@ -7,6 +7,9 @@ import (
 )
 
 const (
+	GuestTrialKindVideo = "video"
+	GuestTrialKindImage = "image"
+
 	GuestTrialStatusSubmitting = "submitting"
 	GuestTrialStatusPending    = "pending"
 	GuestTrialStatusCompleted  = "completed"
@@ -14,11 +17,12 @@ const (
 )
 
 // GuestTrialTask 记录独立体验页（/try）的游客试用与登录后直调任务。
-// 游客计数按 status != 'failed' 实时聚合，任务提交或执行失败自动返还次数。
+// 游客计数按 kind 与 status != 'failed' 实时聚合，任务提交或执行失败自动返还次数。
 type GuestTrialTask struct {
 	ID             uint   `json:"id" gorm:"primaryKey;autoIncrement"`
 	GuestID        string `json:"-" gorm:"type:varchar(64);index"`
 	UserID         int    `json:"user_id" gorm:"index"`
+	Kind           string `json:"kind" gorm:"type:varchar(20);index"`
 	TaskID         string `json:"task_id" gorm:"type:varchar(191);index"`
 	ClientIP       string `json:"-" gorm:"type:varchar(64);index"`
 	Source         string `json:"source" gorm:"type:varchar(64)"`
@@ -58,44 +62,67 @@ func ExpireStaleSubmittingGuestTrials(cutoffUnix int64) error {
 		}).Error
 }
 
+func applyGuestKindFilter(query *gorm.DB, kind string) *gorm.DB {
+	if kind == GuestTrialKindImage {
+		return query.Where("kind = ?", GuestTrialKindImage)
+	}
+	return query.Where("(kind = '' OR kind = ?)", GuestTrialKindVideo)
+}
+
 func CountGuestUsed(guestID string) (int64, error) {
+	return CountGuestUsedByKind(guestID, GuestTrialKindVideo)
+}
+
+func CountGuestUsedByKind(guestID, kind string) (int64, error) {
 	if guestID == "" {
 		return 0, nil
 	}
 	var count int64
-	err := DB.Model(&GuestTrialTask{}).
-		Where("guest_id = ? AND user_id = 0 AND status != ?", guestID, GuestTrialStatusFailed).
-		Count(&count).Error
+	query := DB.Model(&GuestTrialTask{}).
+		Where("guest_id = ? AND user_id = 0 AND status != ?", guestID, GuestTrialStatusFailed)
+	err := applyGuestKindFilter(query, kind).Count(&count).Error
 	return count, err
 }
 
 func CountGuestActive(guestID string) (int64, error) {
+	return CountGuestActiveByKind(guestID, GuestTrialKindVideo)
+}
+
+func CountGuestActiveByKind(guestID, kind string) (int64, error) {
 	if guestID == "" {
 		return 0, nil
 	}
 	var count int64
-	err := DB.Model(&GuestTrialTask{}).
-		Where("guest_id = ? AND user_id = 0 AND status IN ?", guestID, []string{GuestTrialStatusSubmitting, GuestTrialStatusPending}).
-		Count(&count).Error
+	query := DB.Model(&GuestTrialTask{}).
+		Where("guest_id = ? AND user_id = 0 AND status IN ?", guestID, []string{GuestTrialStatusSubmitting, GuestTrialStatusPending})
+	err := applyGuestKindFilter(query, kind).Count(&count).Error
 	return count, err
 }
 
 func CountGuestIPUsedToday(clientIP string, dayStart int64) (int64, error) {
+	return CountGuestIPUsedTodayByKind(clientIP, dayStart, GuestTrialKindVideo)
+}
+
+func CountGuestIPUsedTodayByKind(clientIP string, dayStart int64, kind string) (int64, error) {
 	if clientIP == "" {
 		return 0, nil
 	}
 	var count int64
-	err := DB.Model(&GuestTrialTask{}).
-		Where("client_ip = ? AND user_id = 0 AND status != ? AND created_at >= ?", clientIP, GuestTrialStatusFailed, dayStart).
-		Count(&count).Error
+	query := DB.Model(&GuestTrialTask{}).
+		Where("client_ip = ? AND user_id = 0 AND status != ? AND created_at >= ?", clientIP, GuestTrialStatusFailed, dayStart)
+	err := applyGuestKindFilter(query, kind).Count(&count).Error
 	return count, err
 }
 
 func CountGuestSiteUsedToday(dayStart int64) (int64, error) {
+	return CountGuestSiteUsedTodayByKind(dayStart, GuestTrialKindVideo)
+}
+
+func CountGuestSiteUsedTodayByKind(dayStart int64, kind string) (int64, error) {
 	var count int64
-	err := DB.Model(&GuestTrialTask{}).
-		Where("user_id = 0 AND status != ? AND created_at >= ?", GuestTrialStatusFailed, dayStart).
-		Count(&count).Error
+	query := DB.Model(&GuestTrialTask{}).
+		Where("user_id = 0 AND status != ? AND created_at >= ?", GuestTrialStatusFailed, dayStart)
+	err := applyGuestKindFilter(query, kind).Count(&count).Error
 	return count, err
 }
 
@@ -104,7 +131,7 @@ func ListGuestTrialTasks(guestID string, userID int, limit int) ([]*GuestTrialTa
 		limit = 20
 	}
 	var list []*GuestTrialTask
-	query := DB.Model(&GuestTrialTask{}).Where("task_id != ''")
+	query := applyGuestKindFilter(DB.Model(&GuestTrialTask{}).Where("task_id != ''"), GuestTrialKindVideo)
 	switch {
 	case userID > 0 && guestID != "":
 		query = query.Where("user_id = ? OR (guest_id = ? AND user_id = 0)", userID, guestID)

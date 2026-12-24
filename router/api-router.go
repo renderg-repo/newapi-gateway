@@ -400,6 +400,7 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			guestRoute.GET("/quota", middleware.TryUserAuth(), controller.GetGuestQuota)
 			guestRoute.POST("/videos", middleware.TryUserAuth(), controller.CreateGuestVideo)
+			guestRoute.POST("/images", middleware.TryUserAuth(), controller.CreateGuestImage)
 			guestRoute.GET("/videos/:task_id", middleware.TryUserAuth(), controller.GetGuestVideo)
 			guestRoute.POST("/feedback", middleware.TryUserAuth(), controller.SubmitGuestFeedback)
 			guestRoute.POST("/claim", middleware.UserAuth(), controller.ClaimGuestTasks)
