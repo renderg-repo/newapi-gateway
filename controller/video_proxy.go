@@ -56,6 +56,11 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
+	proxyVideoTask(c, task)
+}
+
+func proxyVideoTask(c *gin.Context, task *model.Task) {
+	taskID := task.TaskID
 	channel, err := model.CacheGetChannel(task.ChannelId)
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to get channel for task %s: %s", taskID, err.Error()))

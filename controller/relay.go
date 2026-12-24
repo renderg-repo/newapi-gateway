@@ -598,6 +598,8 @@ func RelayTask(c *gin.Context) {
 		task.Action = relayInfo.Action
 		if insertErr := task.Insert(); insertErr != nil {
 			common.SysError("insert task error: " + insertErr.Error())
+		} else {
+			c.Set("submitted_task_id", task.TaskID)
 		}
 	}
 
