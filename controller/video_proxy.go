@@ -182,6 +182,14 @@ func proxyVideoTask(c *gin.Context, task *model.Task) {
 		return
 	}
 
+	streamUpstreamVideo(c, client, req, videoURL)
+}
+
+func streamUpstreamVideo(c *gin.Context, client *http.Client, req *http.Request, videoURL string) {
+	if rangeHeader := strings.TrimSpace(c.GetHeader("Range")); rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to fetch video from %s: %s", videoURL, err.Error()))
@@ -190,7 +198,13 @@ func proxyVideoTask(c *gin.Context, task *model.Task) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound {
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("Upstream video expired or not found (status %d) for %s", resp.StatusCode, videoURL))
+		videoProxyError(c, http.StatusGone, "video_expired", "Video file has expired and is no longer available")
+		return
+	}
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Upstream returned status %d for %s", resp.StatusCode, videoURL))
 		videoProxyError(c, http.StatusBadGateway, "server_error",
 			fmt.Sprintf("Upstream service returned status %d", resp.StatusCode))
