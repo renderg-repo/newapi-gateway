@@ -19,6 +19,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -31,14 +32,14 @@ const (
 var studioLoggedDurations = []int{5, 6, 8, 10}
 
 var studioCameraPresetPrompts = map[string]string{
-	"static":     "固定机位，画面结构与垂直线条保持稳定",
-	"dolly_in":   "镜头平稳缓慢向前推进",
-	"dolly_out":  "镜头平稳缓慢向后拉远",
-	"pan_left":   "镜头沿水平方向平稳向左横移",
-	"pan_right":  "镜头沿水平方向平稳向右横移",
-	"orbit_360":  "镜头围绕主体平稳 360 度环绕运镜",
-	"low_angle":  "低机位仰拍缓慢推进，增强主体气场",
-	"aerial_up":  "高空航拍长镜头平稳向上拉升展现宏大视野",
+	"static":    "固定机位，画面结构与垂直线条保持稳定",
+	"dolly_in":  "镜头平稳缓慢向前推进",
+	"dolly_out": "镜头平稳缓慢向后拉远",
+	"pan_left":  "镜头沿水平方向平稳向左横移",
+	"pan_right": "镜头沿水平方向平稳向右横移",
+	"orbit_360": "镜头围绕主体平稳 360 度环绕运镜",
+	"low_angle": "低机位仰拍缓慢推进，增强主体气场",
+	"aerial_up": "高空航拍长镜头平稳向上拉升展现宏大视野",
 }
 
 // Session authentication is optional only for actual guests. Never convert a
@@ -56,19 +57,20 @@ func StudioSession(c *gin.Context) {
 }
 
 type studioOffer struct {
-	Model          string   `json:"model"`
-	QuotaPerSecond int      `json:"quota_per_second"`
-	QuotaPerCall   int      `json:"quota_per_call,omitempty"`
-	PricingMode    string   `json:"pricing_mode,omitempty"`
-	VoucherQuota   int      `json:"voucher_quota"`
-	Durations      []int    `json:"durations"`
-	Modes          []string `json:"modes"`
-	Tier           string   `json:"tier,omitempty"`
-	Provider       string   `json:"provider,omitempty"`
-	Label          string   `json:"label,omitempty"`
-	Badge          string   `json:"badge,omitempty"`
-	Desc           string   `json:"desc,omitempty"`
-	Specs          []string `json:"specs,omitempty"`
+	Model                  string   `json:"model"`
+	QuotaPerSecond         int      `json:"quota_per_second"`
+	ReferenceYuanPerSecond float64  `json:"reference_yuan_per_second,omitempty"`
+	QuotaPerCall           int      `json:"quota_per_call,omitempty"`
+	PricingMode            string   `json:"pricing_mode,omitempty"`
+	VoucherQuota           int      `json:"voucher_quota"`
+	Durations              []int    `json:"durations"`
+	Modes                  []string `json:"modes"`
+	Tier                   string   `json:"tier,omitempty"`
+	Provider               string   `json:"provider,omitempty"`
+	Label                  string   `json:"label,omitempty"`
+	Badge                  string   `json:"badge,omitempty"`
+	Desc                   string   `json:"desc,omitempty"`
+	Specs                  []string `json:"specs,omitempty"`
 }
 
 type studioWorkParams struct {
@@ -112,6 +114,10 @@ func studioModelOffer(c *gin.Context, uid int, group, name string) (studioOffer,
 		Tier:        "self_hosted",
 	}
 	if uid == 0 {
+		// Public list price only. Guest trials still consume no wallet quota.
+		if rate, ok := ratio_setting.GetModelPrice(name, false); ok && rate > 0 {
+			offer.ReferenceYuanPerSecond = rate
+		}
 		return offer, true, nil
 	}
 	price, err := helper.ModelPriceHelperPerCall(c, &relaycommon.RelayInfo{OriginModelName: name, UserId: uid, UserGroup: group, UsingGroup: group})
