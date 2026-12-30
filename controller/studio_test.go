@@ -20,6 +20,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestStudioGuestReferencePriceIsNotPayable(t *testing.T) {
+	oldPrices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() { _ = ratio_setting.UpdateModelPriceByJSONString(oldPrices) })
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"wan-2.2-1080p":0.225}`))
+	offer, available, err := studioModelOffer(nil, 0, "", "wan-2.2-1080p")
+	require.NoError(t, err)
+	require.True(t, available)
+	require.Equal(t, 0.225, offer.ReferenceYuanPerSecond)
+	require.Zero(t, offer.QuotaPerSecond)
+	require.Zero(t, offer.QuotaPerCall)
+}
+
 func TestStudioGuestVideoRoundTrip(t *testing.T) {
 	setupGuestTrialTestDB(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}, &model.Channel{}))
