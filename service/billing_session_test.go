@@ -182,3 +182,55 @@ func TestVoucherSessionWithZeroCash(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, cash)
 }
+
+func TestNewBillingSessionRejectsOverdrawnUserEvenWithVoucher(t *testing.T) {
+	truncate(t)
+	seedUser(t, 92, -100)
+	require.NoError(t, model.DB.Create(&model.Voucher{UserID: 92, GrantKey: "promo", Face: 500, Remaining: 500, Models: "qwen-image-2.1-turbo", ExpiresAt: time.Now().Unix() + 1000}).Error)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		UserId:          92,
+		OriginModelName: "qwen-image-2.1-turbo",
+		RelayFormat:     types.RelayFormatOpenAIImage,
+		UserSetting:     dto.UserSetting{BillingPreference: "wallet_only"},
+	}
+	session, apiErr := NewBillingSession(ctx, info, 200)
+	require.Nil(t, session)
+	require.NotNil(t, apiErr)
+	require.Equal(t, http.StatusPaymentRequired, apiErr.StatusCode)
+	require.Equal(t, types.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
+}
+
+func TestNewBillingSessionFixedPriceImagePreventsOverdraft(t *testing.T) {
+	truncate(t)
+	seedUser(t, 93, 50)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		UserId:          93,
+		OriginModelName: "qwen-image-2.1-turbo",
+		RelayFormat:     types.RelayFormatOpenAIImage,
+		IsPlayground:    true,
+		UserSetting:     dto.UserSetting{BillingPreference: "wallet_only"},
+	}
+	// 50 cash < 200 needed -> must reject 402 and keep cash untouched at 50
+	session, apiErr := NewBillingSession(ctx, info, 200)
+	require.Nil(t, session)
+	require.NotNil(t, apiErr)
+	require.Equal(t, http.StatusPaymentRequired, apiErr.StatusCode)
+	cash, err := model.GetUserQuota(93, true)
+	require.NoError(t, err)
+	require.Equal(t, 50, cash)
+
+	// Add 150 voucher -> 50 cash + 150 voucher == 200 needed -> succeeds atomically without overdraft
+	require.NoError(t, model.DB.Create(&model.Voucher{UserID: 93, GrantKey: "img", Face: 150, Remaining: 150, Models: "qwen-image-2.1-turbo", ExpiresAt: time.Now().Unix() + 1000}).Error)
+	session, apiErr = NewBillingSession(ctx, info, 200)
+	require.Nil(t, apiErr)
+	require.NotNil(t, session)
+	require.Equal(t, 200, session.GetPreConsumedQuota())
+	cash, err = model.GetUserQuota(93, true)
+	require.NoError(t, err)
+	require.Equal(t, 0, cash)
+	vbal, err := model.VoucherBalanceFor(93, "qwen-image-2.1-turbo")
+	require.NoError(t, err)
+	require.Equal(t, 0, vbal)
+}

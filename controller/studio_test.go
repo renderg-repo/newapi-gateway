@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,6 +68,9 @@ func TestStudioGuestVideoRoundTrip(t *testing.T) {
 	key := "98a70f9a-5478-46d1-8a24-69f826df24bf"
 	router.Use(func(c *gin.Context) { c.Set("id", uid) }, StudioSession)
 	router.POST("/api/studio/videos", CreateStudioVideo)
+	router.POST("/api/studio/images", CreateStudioImage)
+	router.POST("/api/guest/videos", CreateGuestVideo)
+	router.POST("/api/guest/images", CreateGuestImage)
 	router.GET("/api/studio/works", StudioWorks)
 	router.GET("/api/studio/catalog", StudioCatalog)
 	cookie := &http.Cookie{Name: GuestTrialCookieName, Value: "1234567890abcdef1234567890abcdef"}
@@ -81,23 +83,30 @@ func TestStudioGuestVideoRoundTrip(t *testing.T) {
 		router.ServeHTTP(w, req)
 		return w
 	}
+	callRaw := func(method, fullPath, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, fullPath, bytes.NewBufferString(body))
+		req.AddCookie(cookie)
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	// Guests can browse public catalog reference prices, but cannot submit studio video/image generations.
 	require.Contains(t, call("GET", "catalog", "").Body.String(), ch.Models)
 	body := `{"model":"minimax-h3-1080p","duration":5,"aspect_ratio":"16:9","session_user_id":0,"max_expected_quota":0,"max_wallet_precharge":0,"prompt":"garden"}`
-	first := call("POST", "videos", body)
-	require.Equal(t, 200, first.Code, first.Body.String())
-	require.Contains(t, first.Body.String(), "task_")
-	require.Contains(t, first.Body.String(), "accepted")
-	require.NotContains(t, first.Body.String(), "upstream-test")
-	repeat := call("POST", "videos", body)
-	require.Equal(t, 200, repeat.Code, repeat.Body.String())
-	require.Contains(t, repeat.Body.String(), "accepted")
-	conflict := call("POST", "videos", strings.Replace(body, "garden", "ocean", 1))
-	require.Equal(t, 409, conflict.Code)
-	require.Contains(t, conflict.Body.String(), "request_conflict")
-	require.Equal(t, int32(1), calls.Load())
-	require.Contains(t, call("GET", "works", "").Body.String(), "garden")
-	cookie.Value = "abcdefabcdefabcdefabcdefabcdefaa"
-	require.NotContains(t, call("GET", "works", "").Body.String(), "garden")
+	guestStudioVideo := call("POST", "videos", body)
+	require.Equal(t, 401, guestStudioVideo.Code, guestStudioVideo.Body.String())
+	require.Contains(t, guestStudioVideo.Body.String(), "auth_required")
+	guestStudioImg := call("POST", "images", `{"model":"qwen-image-2.1-turbo","aspect_ratio":"1:1","prompt":"garden"}`)
+	require.Equal(t, 401, guestStudioImg.Code, guestStudioImg.Body.String())
+	require.Contains(t, guestStudioImg.Body.String(), "auth_required")
+	guestBypassImg := callRaw("POST", "/api/guest/images", `{"model":"qwen-image-2.1-turbo","aspect_ratio":"1:1","prompt":"garden","source":"studio"}`)
+	require.Equal(t, 401, guestBypassImg.Code, guestBypassImg.Body.String())
+	guestBypassVid := callRaw("POST", "/api/guest/videos", `{"model":"minimax-h3-1080p","aspect_ratio":"16:9","prompt":"garden","source":"studio"}`)
+	require.Equal(t, 401, guestBypassVid.Code, guestBypassVid.Body.String())
+	require.Equal(t, int32(0), calls.Load())
+
 	require.NoError(t, model.DB.AutoMigrate(&model.VoucherCharge{}))
 	oldPrices := ratio_setting.ModelPrice2JSONString()
 	oldLogging := common.LogConsumeEnabled
@@ -113,10 +122,12 @@ func TestStudioGuestVideoRoundTrip(t *testing.T) {
 	uid = u.Id
 	var catalog struct {
 		Data struct {
-			Offers []studioOffer `json:"offers"`
+			UserQuota int           `json:"user_quota"`
+			Offers    []studioOffer `json:"offers"`
 		} `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(call("GET", "catalog", "").Body.Bytes(), &catalog))
+	require.Equal(t, 1000000, catalog.Data.UserQuota)
 	require.Len(t, catalog.Data.Offers, 1)
 	cost := catalog.Data.Offers[0].QuotaPerSecond * 5
 	require.Positive(t, cost)
@@ -126,12 +137,34 @@ func TestStudioGuestVideoRoundTrip(t *testing.T) {
 	changed := paid(0)
 	require.Equal(t, 409, changed.Code, changed.Body.String())
 	require.Contains(t, changed.Body.String(), fmt.Sprintf(`"wallet_quota":%d`, cost))
-	require.Equal(t, int32(1), calls.Load())
+	require.Equal(t, int32(0), calls.Load())
+
+	// Insufficient balance and overdrawn balance must both be rejected with 402 without hitting upstream.
+	require.NoError(t, model.DB.Model(&u).Update("quota", cost-1).Error)
+	key = "a9d70f9a-5478-46d1-8a24-69f826df24bf"
+	underfunded := paid(cost)
+	require.Equal(t, 402, underfunded.Code, underfunded.Body.String())
+	require.Equal(t, int32(0), calls.Load())
+
+	require.NoError(t, model.DB.Model(&u).Update("quota", -500).Error)
+	key = "a8d70f9a-5478-46d1-8a24-69f826df24bf"
+	overdrawn := paid(cost)
+	require.Equal(t, 402, overdrawn.Code, overdrawn.Body.String())
+	require.Equal(t, int32(0), calls.Load())
+
+	require.NoError(t, model.DB.Model(&u).Update("quota", 1000000).Error)
 	key = "b9d70f9a-5478-46d1-8a24-69f826df24bf"
 	ok := paid(cost)
 	require.Equal(t, 200, ok.Code, ok.Body.String())
+	require.Contains(t, ok.Body.String(), "task_")
+	require.Contains(t, ok.Body.String(), "accepted")
+	require.NotContains(t, ok.Body.String(), "upstream-test")
 	require.Equal(t, 200, paid(cost).Code)
-	require.Equal(t, int32(2), calls.Load())
+	conflict := call("POST", "videos", fmt.Sprintf(`{"model":"minimax-h3-1080p","duration":5,"aspect_ratio":"16:9","session_user_id":%d,"max_expected_quota":%d,"max_wallet_precharge":%d,"prompt":"ocean"}`, uid, cost, cost))
+	require.Equal(t, 409, conflict.Code)
+	require.Contains(t, conflict.Body.String(), "request_conflict")
+	require.Equal(t, int32(1), calls.Load())
+	require.Contains(t, call("GET", "works", "").Body.String(), "garden")
 	require.NoError(t, model.DB.First(&u, uid).Error)
 	require.Equal(t, 1000000-cost, u.Quota)
 
@@ -152,7 +185,7 @@ func TestStudioGuestVideoRoundTrip(t *testing.T) {
 	require.NoError(t, model.DB.Model(&u).Update("status", common.UserStatusDisabled).Error)
 	require.Equal(t, 403, call("POST", "videos", body).Code)
 	require.Equal(t, 403, call("GET", "works", "").Code)
-	require.Equal(t, int32(3), calls.Load())
+	require.Equal(t, int32(2), calls.Load())
 }
 
 func TestStudioProWorkbenchParamsAndMultiRef(t *testing.T) {
