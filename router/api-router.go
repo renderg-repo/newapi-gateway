@@ -401,6 +401,7 @@ func SetApiRouter(router *gin.Engine) {
 		studio.GET("/showcase", controller.StudioShowcase)
 		studio.GET("/works", controller.StudioWorks)
 		studio.POST("/videos", controller.CreateStudioVideo)
+		studio.POST("/images", controller.CreateStudioImage)
 		studio.DELETE("/works/:id", controller.DeleteStudioWork)
 		studio.POST("/works/:id/retry-archive", controller.RetryStudioWorkArchive)
 		guestRoute := apiRouter.Group("/guest")
