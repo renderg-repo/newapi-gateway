@@ -373,12 +373,19 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)
 
-	// 无适用券时保留现有钱包后付路径。有券时先预留，按实际用量结算。
+	// 无适用券时保留现有钱包后付路径。有券或固定价音视频/图片时严格防欠费预扣，按实际用量结算。
 	tryWallet := func() (*BillingSession, *types.NewAPIError) {
-		userQuota, err := getUserQuotaForBilling(relayInfo.UserId, false)
+		rawUserQuota, err := getUserQuotaForBilling(relayInfo.UserId, false)
 		if err != nil {
 			return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 		}
+		if rawUserQuota < 0 {
+			return nil, types.NewErrorWithStatusCode(
+				fmt.Errorf("账户已欠费, 剩余额度: %s, 请先充值结清后再使用", logger.FormatQuota(rawUserQuota)),
+				types.ErrorCodeInsufficientUserQuota, http.StatusPaymentRequired,
+				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
+		userQuota := rawUserQuota
 		wallet := &WalletFunding{userId: relayInfo.UserId}
 		reserve := 0
 		if relayInfo.ClientWs == nil && relayInfo.RelayFormat != types.RelayFormatOpenAIRealtime {
@@ -395,16 +402,32 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 				}
 			}
 		}
-		if c != nil && c.GetBool("studio_submission") {
+		isStudioVideo := c != nil && c.GetBool("studio_submission")
+		strictFixedPreConsume := isStudioVideo ||
+			(c != nil && c.GetBool("studio_image_submission")) ||
+			relayInfo.RelayFormat == types.RelayFormatOpenAIImage ||
+			relayInfo.PriceData.UsePrice
+		if isStudioVideo {
 			// Even when the last voucher expired, never fall through to postpaid cash.
 			limit := c.GetInt("studio_cash_limit")
 			wallet.studioCashLimit = &limit
 			wallet.voucherModel = relayInfo.OriginModelName
 			reserve = preConsumedQuota
+		} else if strictFixedPreConsume && preConsumedQuota > 0 && relayInfo.OriginModelName != "" && !strings.Contains(relayInfo.OriginModelName, ",") {
+			// 固定单价/图片/视频任务统一走事务行锁预扣，严防单次或并发扣成负余额（欠费）
+			wallet.voucherModel = relayInfo.OriginModelName
+			reserve = preConsumedQuota
+			relayInfo.ForcePreConsume = true
 		}
 		if userQuota <= 0 {
 			return nil, types.NewErrorWithStatusCode(
 				fmt.Errorf("用户额度不足, 剩余额度: %s", logger.FormatQuota(userQuota)),
+				types.ErrorCodeInsufficientUserQuota, http.StatusPaymentRequired,
+				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
+		if strictFixedPreConsume && preConsumedQuota > 0 && userQuota < preConsumedQuota {
+			return nil, types.NewErrorWithStatusCode(
+				fmt.Errorf("账户余额不足, 剩余额度: %s, 本次需要: %s, 请先充值后再使用", logger.FormatQuota(userQuota), logger.FormatQuota(preConsumedQuota)),
 				types.ErrorCodeInsufficientUserQuota, http.StatusPaymentRequired,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}

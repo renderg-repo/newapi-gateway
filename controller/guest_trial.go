@@ -518,6 +518,10 @@ func CreateGuestVideo(c *gin.Context) {
 		guestTrialError(c, 403, "account_unavailable", "账户暂不可用")
 		return
 	}
+	if !loggedIn && (c.GetBool("studio_submission") || strings.EqualFold(source, "studio")) {
+		guestTrialError(c, http.StatusUnauthorized, "auth_required", "请先登录后再生成视频")
+		return
+	}
 	if c.GetBool("studio_submission") {
 		req.Template = template
 		work := reserveStudioVideo(c, req, guestID)
@@ -1079,6 +1083,13 @@ func CreateGuestImage(c *gin.Context) {
 	if !loggedIn && c.GetInt("id") > 0 {
 		guestTrialError(c, 403, "account_unavailable", "账户暂不可用")
 		return
+	}
+	if !loggedIn && (c.GetBool("studio_image_submission") || strings.EqualFold(source, "studio")) {
+		guestTrialError(c, http.StatusUnauthorized, "auth_required", "请先登录后再生成图片")
+		return
+	}
+	if c.GetBool("studio_image_submission") {
+		source = "studio"
 	}
 	imageMode := "txt2img"
 	if isImageEdit {

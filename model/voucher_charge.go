@@ -100,6 +100,9 @@ func adjustVoucherCharge(uid int, receipt int, name string, expected, target int
 		}
 		diff := int64(target) - row.Total
 		if diff > 0 {
+			if strict && user.Quota < 0 {
+				return ErrVoucherBalance
+			}
 			vouchers, err := eligibleVouchers(tx.Clauses(clause.Locking{Strength: "UPDATE"}), uid, row.Model)
 			if err != nil {
 				return err

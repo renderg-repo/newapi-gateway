@@ -236,7 +236,13 @@ func StudioCatalog(c *gin.Context) {
 			}
 		}
 	}
-	common.ApiSuccess(c, gin.H{"user_id": uid, "quota_per_unit": common.QuotaPerUnit, "offers": offers})
+	userQuota := 0
+	if uid > 0 {
+		if q, err := model.GetUserQuota(uid, false); err == nil {
+			userQuota = q
+		}
+	}
+	common.ApiSuccess(c, gin.H{"user_id": uid, "user_quota": userQuota, "quota_per_unit": common.QuotaPerUnit, "offers": offers})
 }
 
 func CreateStudioVideo(c *gin.Context) {
@@ -244,8 +250,25 @@ func CreateStudioVideo(c *gin.Context) {
 		guestTrialError(c, 403, "invalid_request", "请从本站发起创作")
 		return
 	}
+	if _, logged := resolveSessionUser(c); !logged {
+		guestTrialError(c, http.StatusUnauthorized, "auth_required", "请先登录后再生成视频")
+		return
+	}
 	c.Set("studio_submission", true)
 	CreateGuestVideo(c)
+}
+
+func CreateStudioImage(c *gin.Context) {
+	if c.ContentType() != "application/json" || c.GetHeader("Sec-Fetch-Site") == "cross-site" {
+		guestTrialError(c, 403, "invalid_request", "请从本站发起创作")
+		return
+	}
+	if _, logged := resolveSessionUser(c); !logged {
+		guestTrialError(c, http.StatusUnauthorized, "auth_required", "请先登录后再生成图片")
+		return
+	}
+	c.Set("studio_image_submission", true)
+	CreateGuestImage(c)
 }
 
 func validateStudioImageDataURL(raw string) bool {
@@ -288,6 +311,10 @@ func normalizeStudioH3Plugins(modelName string, raw *studioH3PluginsReq) (*studi
 
 func reserveStudioVideo(c *gin.Context, req guestCreateVideoReq, guestID string) *model.StudioWork {
 	uid := c.GetInt("id")
+	if uid <= 0 {
+		guestTrialError(c, http.StatusUnauthorized, "auth_required", "请先登录后再生成视频")
+		return nil
+	}
 	key, err := uuid.Parse(c.GetHeader("Idempotency-Key"))
 	if err != nil || key == uuid.Nil || req.SessionUserID == nil || *req.SessionUserID != uid {
 		guestTrialError(c, 409, "session_changed", "创作会话已变化，请刷新后确认")
