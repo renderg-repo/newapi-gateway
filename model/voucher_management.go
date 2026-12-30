@@ -32,40 +32,72 @@ func SaveCampaign(c VoucherCampaign, operator int) error {
 }
 
 func ManualVoucher(uid, yuan, months, operator int, reference string) error {
+	return IssueVoucher(uid, yuan, months, operator, reference, "manual", "")
+}
+
+// IssueVoucher 支持管理员发放手动券（kind=manual，遵循全局活动开关与预算）
+// 或员工专属券（kind=employee，独立于活动开关与公共预算，支持 "*,-<model_id>" 排除写法）。
+func IssueVoucher(uid, yuan, months, operator int, reference, kind, models string) error {
 	if uid <= 0 || yuan < 1 || yuan > 10000 || months < 1 || months > 36 || len(reference) < 10 || len(reference) > 64 {
 		return errors.New("请检查账号、面额、月数和发放编号")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		c, err := Campaign(tx, true)
+	if kind == "" {
+		kind = "manual"
+	}
+	if kind != "manual" && kind != "employee" {
+		return errors.New("不支持的代金券类型")
+	}
+	var normalizedModels string
+	if models != "" {
+		var err error
+		normalizedModels, err = normalizeVoucherModels(models, true)
 		if err != nil {
 			return err
 		}
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
 		now := time.Now().Unix()
-		if !c.Active(now) {
+		c, err := Campaign(tx, kind != "employee")
+		if err != nil {
+			return err
+		}
+		if kind != "employee" && !c.Active(now) {
 			return errors.New("活动未开启，无法发券")
+		}
+		targetModels := normalizedModels
+		if targetModels == "" {
+			targetModels = c.Models
+		}
+		if targetModels == "" {
+			return errors.New("请设置适用模型")
 		}
 		var user User
 		if err := tx.Select("id", "status").First(&user, uid).Error; err != nil || user.Status != common.UserStatusEnabled {
 			return errors.New("账号不存在或已停用")
 		}
 		key := fmt.Sprintf("manual:%d:%s", operator, reference)
+		if kind == "employee" {
+			key = fmt.Sprintf("employee:%s", reference)
+		}
 		var prior Voucher
 		if err := tx.Where("grant_key = ?", key).First(&prior).Error; err == nil {
-			if prior.UserID != uid || prior.Face != int64(yuan)*VoucherUnit || prior.ExpiresAt != voucherExpiry(prior.IssuedAt, months) {
+			if prior.UserID != uid || prior.Face != int64(yuan)*VoucherUnit || prior.ExpiresAt != voucherExpiry(prior.IssuedAt, months) || prior.Models != targetModels {
 				return errors.New("发放编号已使用")
 			}
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		issued, err := VoucherIssued(tx)
-		if err != nil {
-			return err
+		if kind != "employee" {
+			issued, err := VoucherIssued(tx)
+			if err != nil {
+				return err
+			}
+			if issued+int64(yuan)*VoucherUnit > int64(c.BudgetYuan)*VoucherUnit {
+				return errors.New("剩余预算不足")
+			}
 		}
-		if issued+int64(yuan)*VoucherUnit > int64(c.BudgetYuan)*VoucherUnit {
-			return errors.New("剩余预算不足")
-		}
-		return grantVoucher(tx, c, uid, yuan, months, "manual", key, now, operator)
+		return grantVoucherWithModels(tx, targetModels, uid, yuan, months, kind, key, now, operator)
 	})
 }
 

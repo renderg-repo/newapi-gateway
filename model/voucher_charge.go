@@ -33,6 +33,36 @@ var ErrStudioPriceChanged = errors.New("价格或可抵扣金额变化，请重�
 var ErrVoucherBalance = errors.New("可用代金券及钱包余额不足")
 var ErrVoucherDuplicate = errors.New("代金券账单已处理")
 
+// voucherMatchesModel 判断代金券适用模型规则是否覆盖目标模型。
+// 兼容白名单模式（如 "deepseek-v4-pro,glm-5.3-flash"）以及全模型排除模式（如 "*,-doubao-seedance-2-5"）。
+func voucherMatchesModel(models, name string) bool {
+	if name == "" || strings.Contains(name, ",") {
+		return false
+	}
+	allowAll := false
+	included := false
+	for _, raw := range strings.Split(models, ",") {
+		item := strings.TrimSpace(raw)
+		if item == "" {
+			continue
+		}
+		if item == "*" {
+			allowAll = true
+			continue
+		}
+		if strings.HasPrefix(item, "-") {
+			if item[1:] == name {
+				return false
+			}
+			continue
+		}
+		if item == name {
+			included = true
+		}
+	}
+	return allowAll || included
+}
+
 func eligibleVouchers(tx *gorm.DB, uid int, name string) ([]Voucher, error) {
 	var list []Voucher
 	err := tx.Where("user_id = ? AND revoked = ? AND remaining > 0 AND expires_at > ?", uid, false, time.Now().Unix()).Order("expires_at ASC, id ASC").Find(&list).Error
@@ -41,7 +71,7 @@ func eligibleVouchers(tx *gorm.DB, uid int, name string) ([]Voucher, error) {
 	}
 	available := list[:0]
 	for _, v := range list {
-		if strings.Contains(","+v.Models+",", ","+name+",") {
+		if voucherMatchesModel(v.Models, name) {
 			available = append(available, v)
 		}
 	}

@@ -39,6 +39,8 @@ func ManageVouchers(c *gin.Context) {
 		Yuan      int                   `json:"yuan"`
 		Months    int                   `json:"months"`
 		Reference string                `json:"reference"`
+		Models    string                `json:"models"`
+		Kind      string                `json:"kind"`
 	}
 	if c.ShouldBindJSON(&req) != nil {
 		common.ApiErrorMsg(c, "请检查活动参数")
@@ -50,7 +52,7 @@ func ManageVouchers(c *gin.Context) {
 	case "save":
 		err = model.SaveCampaign(req.Config, operator)
 	case "issue":
-		err = model.ManualVoucher(req.UserID, req.Yuan, req.Months, operator, req.Reference)
+		err = model.IssueVoucher(req.UserID, req.Yuan, req.Months, operator, req.Reference, req.Kind, req.Models)
 	case "revoke":
 		err = model.RevokeVoucher(req.ID, operator)
 	default:
