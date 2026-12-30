@@ -42,4 +42,17 @@ func TestVoucherManagement(t *testing.T) {
 	n, err = VoucherBalanceFor(u.Id, "deepseek-v4-pro")
 	require.NoError(t, err)
 	require.Zero(t, n)
+
+	// 活动关闭状态下，仍可独立发放员工专属券，且不计入公共活动预算
+	require.NoError(t, IssueVoucher(u.Id, 100, 12, 1, "emp-19059672525", "employee", "*,-doubao-seedance-2-5"))
+	// 相同 reference 跨管理员重放保持幂等
+	require.NoError(t, IssueVoucher(u.Id, 100, 12, 2, "emp-19059672525", "employee", "*,-doubao-seedance-2-5"))
+	// 相同 reference 更改参数拒绝
+	require.Error(t, IssueVoucher(u.Id, 50, 12, 1, "emp-19059672525", "employee", "*,-doubao-seedance-2-5"))
+	// 非法模型规则拒绝（仅有排除项无允许项）
+	require.Error(t, IssueVoucher(u.Id, 100, 12, 1, "emp-18238797279", "employee", "-doubao-seedance-2-5"))
+	// 公共活动已发额度只包含非 employee 券（前面那张 15 元手动券）
+	issued, err := VoucherIssued(db)
+	require.NoError(t, err)
+	require.Equal(t, int64(15*VoucherUnit), issued)
 }

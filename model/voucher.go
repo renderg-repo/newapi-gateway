@@ -103,15 +103,58 @@ func voucherExpiry(now int64, months int) int64 {
 	return last.AddDate(0, 0, min(0, t.Day()-last.Day())).Unix()
 }
 
+func normalizeVoucherModels(raw string, allowWildcard bool) (string, error) {
+	items := strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '，' || r == ' ' || r == '\n' || r == '\t' || r == '\r' })
+	if len(items) == 0 || len(items) > 200 {
+		return "", errors.New("请设置 1 至 200 个适用模型")
+	}
+	seen := make(map[string]struct{}, len(items))
+	result := make([]string, 0, len(items))
+	hasAllow := false
+	for _, item := range items {
+		if len(item) > 200 {
+			return "", errors.New("请填写完整模型 ID")
+		}
+		if item == "*" {
+			if !allowWildcard {
+				return "", errors.New("请填写完整模型 ID")
+			}
+			hasAllow = true
+		} else if strings.HasPrefix(item, "-") {
+			excluded := item[1:]
+			if !allowWildcard || excluded == "" || strings.Contains(excluded, "*") || strings.HasPrefix(excluded, "-") {
+				return "", errors.New("请填写有效的排除模型 ID")
+			}
+		} else {
+			if strings.Contains(item, "*") {
+				return "", errors.New("请填写完整模型 ID")
+			}
+			hasAllow = true
+		}
+		if _, exists := seen[item]; !exists {
+			seen[item] = struct{}{}
+			result = append(result, item)
+		}
+	}
+	if !hasAllow {
+		return "", errors.New("请至少指定一个适用模型或通配符 *")
+	}
+	return strings.Join(result, ","), nil
+}
+
 func VoucherIssued(tx *gorm.DB) (int64, error) {
 	var issued int64
-	err := tx.Model(&Voucher{}).Select("COALESCE(SUM(face),0)").Scan(&issued).Error
+	err := tx.Model(&Voucher{}).Where("kind <> ?", "employee").Select("COALESCE(SUM(face),0)").Scan(&issued).Error
 	return issued, err
 }
 
-func grantVoucher(tx *gorm.DB, c VoucherCampaign, uid, amount, months int, kind, key string, now int64, operator int) error {
+func grantVoucherWithModels(tx *gorm.DB, models string, uid, amount, months int, kind, key string, now int64, operator int) error {
 	quota := int64(amount) * VoucherUnit
-	return tx.Create(&Voucher{UserID: uid, Kind: kind, GrantKey: key, Face: quota, Remaining: quota, IssuedAt: now, ExpiresAt: voucherExpiry(now, months), Models: c.Models, Operator: operator}).Error
+	return tx.Create(&Voucher{UserID: uid, Kind: kind, GrantKey: key, Face: quota, Remaining: quota, IssuedAt: now, ExpiresAt: voucherExpiry(now, months), Models: models, Operator: operator}).Error
+}
+
+func grantVoucher(tx *gorm.DB, c VoucherCampaign, uid, amount, months int, kind, key string, now int64, operator int) error {
+	return grantVoucherWithModels(tx, c.Models, uid, amount, months, kind, key, now, operator)
 }
 
 func rewardSignup(tx *gorm.DB, c VoucherCampaign, u *User, now int64) error {
