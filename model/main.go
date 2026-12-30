@@ -202,8 +202,10 @@ func InitDB() (err error) {
 			//_, _ = sqlDB.Exec("ALTER TABLE channels MODIFY model_mapping TEXT;") // TODO: delete this line when most users have upgraded
 		}
 		common.SysLog("database migration started")
-		err = migrateDB()
-		return err
+		if err = migrateDB(); err != nil {
+			return err
+		}
+		return migrateStudioVideoPrices(DB)
 	} else {
 		common.FatalLog(err)
 	}
@@ -269,6 +271,8 @@ func migrateDB() error {
 		&TopUp{},
 		&QuotaData{},
 		&Task{},
+		&StudioWork{},
+		&StudioTemplate{},
 		&GuestTrialTask{},
 		&GuestTrialEvent{},
 		&Model{},
@@ -321,6 +325,8 @@ func migrateDBFast() error {
 		{&TopUp{}, "TopUp"},
 		{&QuotaData{}, "QuotaData"},
 		{&Task{}, "Task"},
+		{&StudioWork{}, "StudioWork"},
+		{&StudioTemplate{}, "StudioTemplate"},
 		{&GuestTrialTask{}, "GuestTrialTask"},
 		{&GuestTrialEvent{}, "GuestTrialEvent"},
 		{&Model{}, "Model"},

@@ -396,6 +396,13 @@ func SetApiRouter(router *gin.Engine) {
 		}
 
 		// Guest trial & zero-token studio routes (/try & /dashboard/interior)
+		studio := apiRouter.Group("/studio", middleware.TryUserAuth(), controller.StudioSession)
+		studio.GET("/catalog", controller.StudioCatalog)
+		studio.GET("/showcase", controller.StudioShowcase)
+		studio.GET("/works", controller.StudioWorks)
+		studio.POST("/videos", controller.CreateStudioVideo)
+		studio.DELETE("/works/:id", controller.DeleteStudioWork)
+		studio.POST("/works/:id/retry-archive", controller.RetryStudioWorkArchive)
 		guestRoute := apiRouter.Group("/guest")
 		{
 			guestRoute.GET("/quota", middleware.TryUserAuth(), controller.GetGuestQuota)
@@ -413,6 +420,22 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			interiorAnalyticsRoute.GET("/summary", controller.GetInteriorAnalyticsSummary)
 			interiorAnalyticsRoute.GET("/export", controller.ExportInteriorAnalyticsCSV)
+		}
+
+		// Admin video studio operations: templates, spotlight, commercial models & analytics
+		studioAdminRoute := apiRouter.Group("/admin/studio")
+		studioAdminRoute.Use(middleware.AdminAuth())
+		{
+			studioAdminRoute.GET("/templates", controller.AdminListStudioTemplates)
+			studioAdminRoute.POST("/templates", controller.AdminCreateStudioTemplate)
+			studioAdminRoute.PUT("/templates/:id", controller.AdminUpdateStudioTemplate)
+			studioAdminRoute.DELETE("/templates/:id", controller.AdminDeleteStudioTemplate)
+			studioAdminRoute.POST("/templates/seed", controller.AdminSeedStudioTemplates)
+			studioAdminRoute.GET("/spotlight", controller.AdminGetStudioSpotlight)
+			studioAdminRoute.PUT("/spotlight", controller.AdminUpdateStudioSpotlight)
+			studioAdminRoute.GET("/commercial-models", controller.AdminGetStudioCommercialModels)
+			studioAdminRoute.PUT("/commercial-models", controller.AdminUpdateStudioCommercialModels)
+			studioAdminRoute.GET("/analytics", controller.AdminStudioAnalytics)
 		}
 
 		// Sidecar: phone authentication routes

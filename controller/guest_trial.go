@@ -389,15 +389,34 @@ func GetGuestQuota(c *gin.Context) {
 	})
 }
 
+type studioH3PluginsReq struct {
+	TurboMode      string   `json:"turbo_mode,omitempty"`
+	Upscale2x      *bool    `json:"upscale_2x,omitempty"`
+	FaceRefine     *bool    `json:"face_refine,omitempty"`
+	SeamCorrection *bool    `json:"seam_correction,omitempty"`
+	LoraID         string   `json:"lora_id,omitempty"`
+	LoraWeight     *float64 `json:"lora_weight,omitempty"`
+}
+
 type guestCreateVideoReq struct {
-	Model       string `json:"model"`
-	Prompt      string `json:"prompt"`
-	Image       string `json:"image"`
-	AspectRatio string `json:"aspect_ratio"`
-	Duration    int    `json:"duration"`
-	Template    string `json:"template"`
-	Source      string `json:"source"`
-	UsedSample  bool   `json:"used_sample"`
+	SessionUserID      *int                `json:"session_user_id,omitempty"`
+	MaxExpectedQuota   *int                `json:"max_expected_quota,omitempty"`
+	MaxWalletPrecharge *int                `json:"max_wallet_precharge,omitempty"`
+	Mode               string              `json:"mode,omitempty"`
+	Model              string              `json:"model"`
+	Prompt             string              `json:"prompt"`
+	Image              string              `json:"image"`
+	LastFrame          string              `json:"last_frame,omitempty"`
+	ReferenceImages    []string            `json:"reference_images,omitempty"`
+	AspectRatio        string              `json:"aspect_ratio"`
+	Duration           int                 `json:"duration"`
+	CameraPreset       string              `json:"camera_preset,omitempty"`
+	NegativePrompt     string              `json:"negative_prompt,omitempty"`
+	Seed               *int                `json:"seed,omitempty"`
+	H3Plugins          *studioH3PluginsReq `json:"h3_plugins,omitempty"`
+	Template           string              `json:"template"`
+	Source             string              `json:"source"`
+	UsedSample         bool                `json:"used_sample"`
 }
 
 func guestTrialError(c *gin.Context, status int, code, msg string) {
@@ -441,9 +460,21 @@ func CreateGuestVideo(c *gin.Context) {
 	if modelName == "" {
 		modelName = guestAllowedVideoModels[0]
 	}
+	isCommercialModel := false
 	if !guestAllowedModelSet[modelName] {
-		guestTrialError(c, http.StatusBadRequest, "model_not_allowed", "体验通道仅支持自有开源视频模型")
-		return
+		if c.GetBool("studio_submission") {
+			if _, ok := service.FindEnabledCommercialModel(modelName); ok {
+				isCommercialModel = true
+			}
+		}
+		if !isCommercialModel {
+			if c.GetBool("studio_submission") {
+				guestTrialError(c, http.StatusUnprocessableEntity, "unsupported_spec", "该模型暂未开放或不可用")
+			} else {
+				guestTrialError(c, http.StatusBadRequest, "model_not_allowed", "体验通道仅支持自有开源视频模型")
+			}
+			return
+		}
 	}
 
 	aspectRatio := strings.TrimSpace(req.AspectRatio)
@@ -454,7 +485,11 @@ func CreateGuestVideo(c *gin.Context) {
 	}
 
 	duration := 5
-	if req.Duration == 6 {
+	if c.GetBool("studio_submission") {
+		if req.Duration > 0 {
+			duration = req.Duration
+		}
+	} else if req.Duration == 6 {
 		duration = 6
 	}
 
@@ -471,10 +506,27 @@ func CreateGuestVideo(c *gin.Context) {
 	userCache, loggedIn := resolveSessionUser(c)
 	userAgent := truncateString(c.GetHeader("User-Agent"), 255)
 	videoMode := "i2v"
-	if req.Image == "" {
+	if len(req.ReferenceImages) > 0 {
+		videoMode = "multi_ref"
+	} else if req.Image != "" && strings.TrimSpace(req.LastFrame) != "" {
+		videoMode = "first_last"
+	} else if req.Image == "" {
 		videoMode = "t2v"
 	}
 
+	if !loggedIn && c.GetInt("id") > 0 {
+		guestTrialError(c, 403, "account_unavailable", "账户暂不可用")
+		return
+	}
+	if c.GetBool("studio_submission") {
+		req.Template = template
+		work := reserveStudioVideo(c, req, guestID)
+		if work == nil {
+			return
+		}
+		defer finishStudioVideo(c, work)
+		source = "studio"
+	}
 	var placeholder *model.GuestTrialTask
 	usingGroup := "default"
 
@@ -582,9 +634,11 @@ func CreateGuestVideo(c *gin.Context) {
 			Prompt:       req.Prompt,
 			Status:       model.GuestTrialStatusSubmitting,
 		}
-		_ = placeholder.Insert()
+		if err := placeholder.Insert(); err != nil {
+			guestTrialError(c, 503, "storage_error", "创建任务记录失败")
+			return
+		}
 	}
-
 	failPlaceholder := func(reason string) {
 		if placeholder != nil && placeholder.ID > 0 {
 			_ = model.UpdateGuestTrialTaskByID(placeholder.ID, map[string]any{
@@ -595,16 +649,53 @@ func CreateGuestVideo(c *gin.Context) {
 	}
 
 	// 重建纯净的转发请求体
+	effectivePrompt := req.Prompt
+	if preset := strings.TrimSpace(req.CameraPreset); preset != "" {
+		if cue, ok := studioCameraPresetPrompts[preset]; ok && !strings.Contains(effectivePrompt, cue) {
+			effectivePrompt = effectivePrompt + "。" + cue
+		}
+	}
 	forwardPayload := map[string]any{
 		"model":        modelName,
-		"prompt":       req.Prompt,
+		"prompt":       effectivePrompt,
 		"duration":     duration,
 		"seconds":      strconv.Itoa(duration),
 		"aspect_ratio": aspectRatio,
 		"size":         size,
 	}
-	if req.Image != "" {
-		forwardPayload["image"] = req.Image
+	if len(req.ReferenceImages) > 0 {
+		refs := make([]string, 0, len(req.ReferenceImages))
+		for _, img := range req.ReferenceImages {
+			refs = append(refs, strings.TrimSpace(img))
+		}
+		forwardPayload["reference_images"] = refs
+	} else {
+		if req.Image != "" {
+			forwardPayload["image"] = req.Image
+		}
+		if lf := strings.TrimSpace(req.LastFrame); lf != "" {
+			forwardPayload["last_frame"] = lf
+			if isCommercialModel && req.Image != "" {
+				forwardPayload["images"] = []string{req.Image, lf}
+				forwardPayload["image_tail"] = lf
+			}
+		}
+	}
+	if req.Seed != nil {
+		forwardPayload["seed"] = req.Seed
+	}
+	meta := map[string]any{}
+	if neg := strings.TrimSpace(req.NegativePrompt); neg != "" {
+		meta["negative_prompt"] = neg
+	}
+	if preset := strings.TrimSpace(req.CameraPreset); preset != "" {
+		meta["camera_preset"] = preset
+	}
+	if plugins, ok := c.Get("studio_h3_plugins"); ok && plugins != nil {
+		meta["h3_plugins"] = plugins
+	}
+	if len(meta) > 0 {
+		forwardPayload["metadata"] = meta
 	}
 	cleanBody, err := common.Marshal(forwardPayload)
 	if err != nil {
@@ -647,14 +738,22 @@ func CreateGuestVideo(c *gin.Context) {
 		common.SetContextKey(c, constant.ContextKeyTokenGroup, usingGroup)
 	}
 
-	// 选择自有 4090 视频渠道
+	// 选择可用视频渠道（自有 4090 严控 Sora/OpenAI 兼容渠道；商业模型允许 Kling/Vidu/Doubao 等视频渠道）
 	channel, _, chErr := service.CacheGetRandomSatisfiedChannel(&service.RetryParam{
 		Ctx:        c,
 		ModelName:  modelName,
 		TokenGroup: usingGroup,
 		Retry:      common.GetPointer(0),
 	})
-	if chErr != nil || channel == nil {
+	channelTypeAllowed := true
+	if c.GetBool("studio_submission") && channel != nil {
+		if isCommercialModel {
+			channelTypeAllowed = service.IsCommercialVideoChannelType(channel.Type)
+		} else {
+			channelTypeAllowed = channel.Type == constant.ChannelTypeSora || channel.Type == constant.ChannelTypeOpenAI
+		}
+	}
+	if chErr != nil || channel == nil || !channelTypeAllowed {
 		reason := "当前视频算力节点暂不可用，请稍后再试"
 		if chErr != nil {
 			reason = chErr.Error()
@@ -766,6 +865,17 @@ func GetGuestVideoContent(c *gin.Context) {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error",
 			fmt.Sprintf("Task is not completed yet, current status: %s", task.Status))
 		return
+	}
+
+	// Prefer private archived copy when available so playback survives upstream 410 expiration.
+	if service.StudioArchiveReadEnabled() {
+		if work, found, wErr := model.GetStudioWorkByTaskID(taskID); wErr == nil && found && work != nil &&
+			work.HiddenAt == 0 && work.ArchiveState == model.StudioArchiveReady && work.ObjectKey != "" &&
+			(work.ExpiresAt == 0 || work.ExpiresAt > time.Now().Unix()) {
+			if serveStudioArchivedObject(c, work.ObjectKey, "private, max-age=3600", true) {
+				return
+			}
+		}
 	}
 
 	proxyVideoTask(c, task)
@@ -966,6 +1076,10 @@ func CreateGuestImage(c *gin.Context) {
 	guestID := ensureGuestID(c)
 	userCache, loggedIn := resolveSessionUser(c)
 	userAgent := truncateString(c.GetHeader("User-Agent"), 255)
+	if !loggedIn && c.GetInt("id") > 0 {
+		guestTrialError(c, 403, "account_unavailable", "账户暂不可用")
+		return
+	}
 	imageMode := "txt2img"
 	if isImageEdit {
 		imageMode = "img2img"

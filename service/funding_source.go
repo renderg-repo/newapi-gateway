@@ -27,10 +27,11 @@ type FundingSource interface {
 // ---------------------------------------------------------------------------
 
 type WalletFunding struct {
-	voucherModel string
-	receipt      int
-	userId       int
-	consumed     int // 实际预扣的用户额度
+	studioCashLimit *int
+	voucherModel    string
+	receipt         int
+	userId          int
+	consumed        int // 实际预扣的用户额度
 }
 
 func (w *WalletFunding) Source() string { return BillingSourceWallet }
@@ -45,6 +46,14 @@ func (w *WalletFunding) adjustVoucher(delta int, strict, refund bool) error {
 }
 
 func (w *WalletFunding) PreConsume(amount int) error {
+	if w.studioCashLimit != nil {
+		id, err := model.ReserveStudioCharge(w.userId, w.voucherModel, amount, *w.studioCashLimit)
+		if err == nil {
+			w.receipt = id
+			w.consumed = amount
+		}
+		return err
+	}
 	if w.voucherModel != "" {
 		return w.adjustVoucher(amount, true, false)
 	}
@@ -73,7 +82,13 @@ func (w *WalletFunding) Settle(delta int) error {
 
 func (w *WalletFunding) Refund() error {
 	if w.receipt > 0 {
-		return w.adjustVoucher(-w.consumed, false, true)
+		return refundWithRetry(func() error {
+			err := w.adjustVoucher(-w.consumed, false, true)
+			if err == model.ErrVoucherDuplicate {
+				return nil
+			}
+			return err
+		})
 	}
 	if w.consumed <= 0 {
 		return nil

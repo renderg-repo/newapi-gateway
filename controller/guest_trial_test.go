@@ -21,6 +21,7 @@ func setupGuestTrialTestDB(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
+		&model.StudioWork{},
 		&model.GuestTrialTask{},
 		&model.GuestTrialEvent{},
 		&model.Task{},
@@ -181,9 +182,18 @@ func TestGuestTrialQuotaAndFailureRefund(t *testing.T) {
 	require.Equal(t, "家具或结构变形", updatedRec.FeedbackReason)
 
 	// 7. 登录后认领历史作品，同步 tasks.user_id 与 guest_trial_tasks.user_id
+	work := model.StudioWork{GuestID: guestCookie.Value, SubmitterScope: "g:" + guestCookie.Value, RequestID: "request"}
+	require.NoError(t, model.DB.Create(&work).Error)
 	claimed, err := model.ClaimGuestTrialTasks(guestCookie.Value, 88)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), claimed)
+	rows, err := model.ListStudioWorks(88, "", "request")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, work.SubmitterScope, rows[0].SubmitterScope)
+	rows, err = model.ListStudioWorks(0, guestCookie.Value, "")
+	require.NoError(t, err)
+	require.Empty(t, rows)
 
 	var claimedTask model.Task
 	require.NoError(t, model.DB.Where("task_id = ?", "task_guest_done_1").First(&claimedTask).Error)

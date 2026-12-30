@@ -2,21 +2,15 @@ package controller
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -60,132 +54,48 @@ func VideoProxy(c *gin.Context) {
 }
 
 func proxyVideoTask(c *gin.Context, task *model.Task) {
-	taskID := task.TaskID
-	channel, err := model.CacheGetChannel(task.ChannelId)
-	if err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to get channel for task %s: %s", taskID, err.Error()))
-		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to retrieve channel information")
-		return
-	}
-	baseURL := channel.GetBaseURL()
-	if baseURL == "" {
-		baseURL = "https://api.openai.com"
-	}
+	proxyVideoTaskWithCache(c, task, "public, max-age=86400")
+}
 
-	var videoURL string
-	proxy := channel.GetSetting().Proxy
-	client, err := service.GetHttpClientWithProxy(proxy)
-	if err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to create proxy client for task %s: %s", taskID, err.Error()))
-		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to create proxy client")
-		return
-	}
+func proxyVideoTaskPrivate(c *gin.Context, task *model.Task) {
+	proxyVideoTaskWithCache(c, task, "private, no-store")
+}
 
+func proxyVideoTaskWithCache(c *gin.Context, task *model.Task, cacheControl string) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "", nil)
-	if err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to create request: %s", err.Error()))
-		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to create proxy request")
+
+	src, uErr := service.ResolveUpstreamVideo(ctx, task)
+	if uErr != nil {
+		videoProxyError(c, uErr.StatusCode, uErr.ErrorType, uErr.Message)
 		return
 	}
 
-	// 优先使用轮询时持久化的抓取模式；历史任务按渠道能力实时推断。
-	mode := task.PrivateData.VideoFetchMode
-	if mode == "" {
-		mode = taskcommon.ResolveVideoFetchMode(channel)
-	}
-
-	switch mode {
-	case model.VideoFetchModeChannelDownload:
-		// 移动云：经代理 /download 解密后转发明文 MP4
-		videoURL = fmt.Sprintf("%s/api/v3/contents/generations/tasks/%s/download",
-			baseURL,
-			task.GetUpstreamTaskID(),
-		)
-		// model 需与创建任务时一致（移动云模型名，即映射后的 upstream model），
-		// 代理按 api_key+model 复用 Client；为空时由代理使用默认模型
-		if upModel := task.Properties.UpstreamModelName; upModel != "" {
-			videoURL += "?model=" + url.QueryEscape(upModel)
-		}
-		req.Header.Set("Authorization", "Bearer "+channel.Key)
-	case model.VideoFetchModeDirectURL:
-		// 直连上游：ResultURL 只保存真实 TOS/CDN 地址
-		videoURL = task.GetResultURL()
-	case model.VideoFetchModeProviderContent:
-		// OpenAI / Sora：按上游 task ID 构造 content 接口
-		videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, task.GetUpstreamTaskID())
-		req.Header.Set("Authorization", "Bearer "+channel.Key)
-	case model.VideoFetchModeProviderResolve:
-		switch channel.Type {
-		case constant.ChannelTypeGemini:
-			apiKey := task.PrivateData.Key
-			if apiKey == "" {
-				logger.LogError(c.Request.Context(), fmt.Sprintf("Missing stored API key for Gemini task %s", taskID))
-				videoProxyError(c, http.StatusInternalServerError, "server_error", "API key not stored for task")
-				return
-			}
-			videoURL, err = getGeminiVideoURL(channel, task, apiKey)
-			if err != nil {
-				logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to resolve Gemini video URL for task %s: %s", taskID, err.Error()))
-				videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve Gemini video URL")
-				return
-			}
-			req.Header.Set("x-goog-api-key", apiKey)
-		case constant.ChannelTypeVertexAi:
-			videoURL, err = getVertexVideoURL(channel, task)
-			if err != nil {
-				logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to resolve Vertex video URL for task %s: %s", taskID, err.Error()))
-				videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve Vertex video URL")
-				return
-			}
-		default:
-			logger.LogError(c.Request.Context(), fmt.Sprintf("Unsupported provider_resolve channel type %d for task %s", channel.Type, taskID))
-			videoProxyError(c, http.StatusInternalServerError, "server_error", "Unsupported video channel type")
-			return
-		}
-	default:
-		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)
-		videoURL = task.GetResultURL()
-	}
-
-	videoURL = strings.TrimSpace(videoURL)
-	if videoURL == "" {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL is empty for task %s", taskID))
-		videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to fetch video content")
-		return
-	}
-
-	if strings.HasPrefix(videoURL, "data:") {
-		if err := writeVideoDataURL(c, videoURL); err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to decode video data URL for task %s: %s", taskID, err.Error()))
+	if src.DataURL != "" {
+		if err := writeVideoDataURL(c, src.DataURL, cacheControl); err != nil {
+			logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to decode video data URL for task %s: %s", task.TaskID, err.Error()))
 			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to fetch video content")
 		}
 		return
 	}
 
-	fetchSetting := system_setting.GetFetchSetting()
-	// channel_download 和 provider_content 的 URL 均由管理员配置的渠道 base_url 构造，
-	// 不来自用户输入，跳过 SSRF / AllowedPorts 校验（支持自建推理网关使用非标准公网映射端口）。
-	if !shouldSkipVideoURLSSRFValidation(mode) {
-		if err := common.ValidateURLWithFetchSetting(videoURL, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain); err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL blocked for task %s: %v", taskID, err))
-			videoProxyError(c, http.StatusForbidden, "server_error", fmt.Sprintf("request blocked: %v", err))
-			return
-		}
-	}
+	streamUpstreamVideoWithCache(c, src.Client, src.Request, src.VideoURL, cacheControl)
+}
 
-	req.URL, err = url.Parse(videoURL)
-	if err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to parse URL %s: %s", videoURL, err.Error()))
-		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to create proxy request")
-		return
-	}
-
-	streamUpstreamVideo(c, client, req, videoURL)
+var videoProxySafeHeaders = []string{
+	"Content-Type",
+	"Content-Length",
+	"Content-Range",
+	"Accept-Ranges",
+	"ETag",
+	"Last-Modified",
 }
 
 func streamUpstreamVideo(c *gin.Context, client *http.Client, req *http.Request, videoURL string) {
+	streamUpstreamVideoWithCache(c, client, req, videoURL, "public, max-age=86400")
+}
+
+func streamUpstreamVideoWithCache(c *gin.Context, client *http.Client, req *http.Request, videoURL string, cacheControl string) {
 	if rangeHeader := strings.TrimSpace(c.GetHeader("Range")); rangeHeader != "" {
 		req.Header.Set("Range", rangeHeader)
 	}
@@ -211,54 +121,46 @@ func streamUpstreamVideo(c *gin.Context, client *http.Client, req *http.Request,
 		return
 	}
 
-	for key, values := range resp.Header {
-		for _, value := range values {
-			c.Writer.Header().Add(key, value)
+	for _, key := range videoProxySafeHeaders {
+		if val := resp.Header.Get(key); val != "" {
+			c.Writer.Header().Set(key, val)
 		}
 	}
+	if c.Writer.Header().Get("Content-Type") == "" {
+		c.Writer.Header().Set("Content-Type", "video/mp4")
+	}
 
-	c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	if cacheControl != "" {
+		c.Writer.Header().Set("Cache-Control", cacheControl)
+	}
 	c.Writer.WriteHeader(resp.StatusCode)
+	if c.Request.Method == http.MethodHead {
+		return
+	}
 	if _, err = io.Copy(c.Writer, resp.Body); err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to stream video content: %s", err.Error()))
 	}
 }
 
-func writeVideoDataURL(c *gin.Context, dataURL string) error {
-	parts := strings.SplitN(dataURL, ",", 2)
-	if len(parts) != 2 {
-		return fmt.Errorf("invalid data url")
-	}
-
-	header := parts[0]
-	payload := parts[1]
-	if !strings.HasPrefix(header, "data:") || !strings.Contains(header, ";base64") {
-		return fmt.Errorf("unsupported data url")
-	}
-
-	mimeType := strings.TrimPrefix(header, "data:")
-	mimeType = strings.TrimSuffix(mimeType, ";base64")
-	if mimeType == "" {
-		mimeType = "video/mp4"
-	}
-
-	videoBytes, err := base64.StdEncoding.DecodeString(payload)
+func writeVideoDataURL(c *gin.Context, dataURL string, cacheControl string) error {
+	videoBytes, mimeType, err := service.DecodeVideoDataURL(dataURL)
 	if err != nil {
-		videoBytes, err = base64.RawStdEncoding.DecodeString(payload)
-		if err != nil {
-			return err
-		}
+		return err
 	}
-
 	c.Writer.Header().Set("Content-Type", mimeType)
-	c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	if cacheControl != "" {
+		c.Writer.Header().Set("Cache-Control", cacheControl)
+	}
 	c.Writer.WriteHeader(http.StatusOK)
+	if c.Request.Method == http.MethodHead {
+		return nil
+	}
 	_, err = c.Writer.Write(videoBytes)
 	return err
 }
 
-// shouldSkipVideoURLSSRFValidation 判断视频代理请求是否由管理员配置的渠道 base_url 构造，
-// 跳过面向用户 URL 的 SSRF/AllowedPorts 校验，避免拦截自建推理网关的非标准映射端口。
+// shouldSkipVideoURLSSRFValidation delegates to service.ShouldSkipVideoURLSSRFValidation
+// to keep existing controller-level callers and tests compatible.
 func shouldSkipVideoURLSSRFValidation(mode model.VideoFetchMode) bool {
-	return mode == model.VideoFetchModeChannelDownload || mode == model.VideoFetchModeProviderContent
+	return service.ShouldSkipVideoURLSSRFValidation(mode)
 }

@@ -202,9 +202,6 @@ func ClaimGuestTrialTasks(guestID string, userID int) (int64, error) {
 		if err := tx.Where("guest_id = ? AND user_id = 0", guestID).Find(&rows).Error; err != nil {
 			return err
 		}
-		if len(rows) == 0 {
-			return nil
-		}
 		taskIDs := make([]string, 0, len(rows))
 		for _, r := range rows {
 			if r.TaskID != "" {
@@ -212,18 +209,38 @@ func ClaimGuestTrialTasks(guestID string, userID int) (int64, error) {
 			}
 		}
 		now := time.Now().Unix()
-		res := tx.Model(&GuestTrialTask{}).
-			Where("guest_id = ? AND user_id = 0", guestID).
-			Updates(map[string]any{
-				"user_id":        userID,
-				"is_guest_trial": true,
-				"claimed_at":     now,
-				"updated_at":     now,
-			})
-		if res.Error != nil {
-			return res.Error
+		if len(rows) > 0 {
+			res := tx.Model(&GuestTrialTask{}).
+				Where("guest_id = ? AND user_id = 0", guestID).
+				Updates(map[string]any{
+					"user_id":        userID,
+					"is_guest_trial": true,
+					"claimed_at":     now,
+					"updated_at":     now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			claimed = res.RowsAffected
 		}
-		claimed = res.RowsAffected
+		var studioRows []StudioWork
+		if err := tx.Select("id", "task_id").Where("guest_id = ? AND user_id = 0", guestID).Find(&studioRows).Error; err != nil {
+			return err
+		}
+		for _, sw := range studioRows {
+			if sw.TaskID != nil && *sw.TaskID != "" {
+				taskIDs = append(taskIDs, *sw.TaskID)
+			}
+		}
+		if len(studioRows) > 0 {
+			swRes := tx.Model(&StudioWork{}).Where("guest_id = ? AND user_id = 0", guestID).Update("user_id", userID)
+			if swRes.Error != nil {
+				return swRes.Error
+			}
+			if swRes.RowsAffected > claimed {
+				claimed = swRes.RowsAffected
+			}
+		}
 		if len(taskIDs) > 0 {
 			if err := tx.Model(&Task{}).
 				Where("task_id IN ? AND user_id = 0", taskIDs).
