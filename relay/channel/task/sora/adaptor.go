@@ -329,7 +329,10 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 	// 使用公开 task_xxxx ID 返回给客户端
 	dResp.ID = info.PublicTaskID
 	dResp.TaskID = info.PublicTaskID
-	c.JSON(http.StatusOK, dResp)
+	// The studio returns its own receipt after the task and work are persisted.
+	if !c.GetBool("studio_submission") {
+		c.JSON(http.StatusOK, dResp)
+	}
 	return upstreamID, responseBody, nil
 }
 

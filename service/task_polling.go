@@ -510,6 +510,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 	if shouldSettle {
 		settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
+		EnqueueStudioArchiveByTaskID(task.TaskID)
 	}
 	if shouldRefund {
 		RefundTaskQuota(ctx, task, task.FailReason)

@@ -568,7 +568,7 @@ func RelayTask(c *gin.Context) {
 				types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode))
 		}
 
-		if !shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry()) {
+		if c.GetBool("studio_submission") || !shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
 	}
@@ -605,6 +605,9 @@ func RelayTask(c *gin.Context) {
 		task.Action = relayInfo.Action
 		if insertErr := task.Insert(); insertErr != nil {
 			common.SysError("insert task error: " + insertErr.Error())
+			if c.GetBool("studio_submission") {
+				c.Set("studio_persistence_failed", true)
+			}
 		} else {
 			c.Set("submitted_task_id", task.TaskID)
 		}
@@ -617,6 +620,18 @@ func RelayTask(c *gin.Context) {
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *dto.TaskError) {
+	if c.GetBool("studio_submission") {
+		if taskErr.Code == "PRICE_CHANGED" {
+			studioPriceChanged(c)
+		} else if taskErr.StatusCode == http.StatusPaymentRequired {
+			guestTrialError(c, taskErr.StatusCode, taskErr.Code, "可用额度不足，请检查订阅、代金券或钱包余额")
+		} else if taskErr.StatusCode == http.StatusTooManyRequests {
+			guestTrialError(c, taskErr.StatusCode, taskErr.Code, "当前视频节点繁忙，请稍后再试")
+		} else {
+			guestTrialError(c, http.StatusBadGateway, "submit_failed", "生成请求未受理，请稍后重试")
+		}
+		return
+	}
 	if taskErr.StatusCode == http.StatusTooManyRequests {
 		taskErr.Message = "当前分组上游负载已饱和，请稍后再试"
 	}

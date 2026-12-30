@@ -29,6 +29,7 @@ type voucherPart struct {
 }
 
 var voucherLocks [128]sync.Mutex
+var ErrStudioPriceChanged = errors.New("价格或可抵扣金额变化，请重新确认")
 var ErrVoucherBalance = errors.New("可用代金券及钱包余额不足")
 var ErrVoucherDuplicate = errors.New("代金券账单已处理")
 
@@ -61,6 +62,15 @@ func VoucherBalanceFor(uid int, name string) (int, error) {
 
 // expected and target are absolute amounts, so a retried adjustment cannot charge twice.
 func AdjustVoucherCharge(uid int, receipt int, name string, expected, target int, strict, refund bool) (int, error) {
+	return adjustVoucherCharge(uid, receipt, name, expected, target, strict, refund, nil)
+}
+
+// ReserveStudioCharge checks the cash ceiling in the same transaction as voucher consumption.
+func ReserveStudioCharge(uid int, name string, amount, maxCash int) (int, error) {
+	return adjustVoucherCharge(uid, 0, name, 0, amount, true, false, &maxCash)
+}
+
+func adjustVoucherCharge(uid int, receipt int, name string, expected, target int, strict, refund bool, maxCash *int) (int, error) {
 	if uid <= 0 || expected < 0 || target < 0 || (refund && target != 0) {
 		return 0, errors.New("无效的结算金额")
 	}
@@ -108,6 +118,9 @@ func AdjustVoucherCharge(uid int, receipt int, name string, expected, target int
 				if diff == 0 {
 					break
 				}
+			}
+			if maxCash != nil && diff > int64(*maxCash) {
+				return ErrStudioPriceChanged
 			}
 			if strict && diff > 0 && diff > int64(user.Quota) {
 				return ErrVoucherBalance

@@ -34,6 +34,17 @@ func SetVideoRouter(router *gin.Engine) {
 		guestVideoProxyRouter.GET("/videos/:task_id/content", controller.GetGuestVideoContent)
 	}
 
+	// Studio personal works media streaming (MP4 Range 206 & cover JPEG): registered outside gzip middleware
+	studioMediaRouter := router.Group("/api/studio")
+	studioMediaRouter.Use(middleware.RouteTag("relay"))
+	studioMediaRouter.Use(middleware.TryUserAuth(), controller.StudioSession)
+	{
+		studioMediaRouter.GET("/works/:id/content", controller.StudioWorkContent)
+		studioMediaRouter.HEAD("/works/:id/content", controller.StudioWorkContent)
+		studioMediaRouter.GET("/works/:id/cover", controller.StudioWorkCover)
+		studioMediaRouter.HEAD("/works/:id/cover", controller.StudioWorkCover)
+	}
+
 	videoV1Router := router.Group("/v1")
 	videoV1Router.Use(middleware.RouteTag("relay"))
 	videoV1Router.Use(middleware.TokenAuth(), middleware.Distribute())

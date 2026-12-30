@@ -215,6 +215,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 	}
 
+	if c.GetBool("studio_submission") && !c.GetBool("guest_trial") {
+		priceValid := info.PriceData.UsePrice || (c.GetBool("studio_allow_post_usage") && info.PriceData.ModelRatio > 0)
+		if !priceValid || info.PriceData.Quota > c.GetInt("studio_total_limit") {
+			return nil, service.TaskErrorWrapperLocal(model.ErrStudioPriceChanged, "PRICE_CHANGED", http.StatusConflict)
+		}
+	}
 	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
 	if info.Billing == nil && !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
@@ -235,6 +241,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
 	if resp != nil && resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
 		responseBody, _ := io.ReadAll(resp.Body)
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}
@@ -255,7 +262,8 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
 	finalQuota := info.PriceData.Quota
-	if !c.GetBool("guest_trial") {
+	// Studio fixed-price orders are sold at the confirmed duration.
+	if !c.GetBool("guest_trial") && !c.GetBool("studio_submission") {
 		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 {
 			// 基于调整后的 ratios 重新计算 quota
 			finalQuota = recalcQuotaFromRatios(info, adjustedRatios)

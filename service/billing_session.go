@@ -224,6 +224,9 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		}
 		// TODO: model 层应定义哨兵错误（如 ErrNoActiveSubscription），用 errors.Is 替代字符串匹配
 		errMsg := err.Error()
+		if err == model.ErrStudioPriceChanged {
+			return types.NewErrorWithStatusCode(err, "PRICE_CHANGED", http.StatusConflict, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+		}
 		if err == model.ErrVoucherBalance {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusPaymentRequired, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
@@ -391,6 +394,13 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 					reserve = max(1, preConsumedQuota)
 				}
 			}
+		}
+		if c != nil && c.GetBool("studio_submission") {
+			// Even when the last voucher expired, never fall through to postpaid cash.
+			limit := c.GetInt("studio_cash_limit")
+			wallet.studioCashLimit = &limit
+			wallet.voucherModel = relayInfo.OriginModelName
+			reserve = preConsumedQuota
 		}
 		if userQuota <= 0 {
 			return nil, types.NewErrorWithStatusCode(
