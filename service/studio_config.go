@@ -63,30 +63,24 @@ func DefaultStudioSpotlightConfig() StudioSpotlightConfig {
 	return StudioSpotlightConfig{
 		Highlights: []StudioHighlightItem{
 			{
-				TemplateKey: "wuxia-snow",
-				Tag:         "MiniMax H3 实拍样片",
-				Title:       "一镜入戏，雪夜回眸",
-				Caption:     "古风短剧 · 暗调慢推特写镜头",
+				TemplateKey: "dy-bamboo-blade",
+				Tag:         "MiniMax H3 Max 实拍",
+				Title:       "暴雨竹林，寒光出鞘",
+				Caption:     "武侠大片 · 电影水墨暴雨慢动作",
 			},
 			{
-				TemplateKey: "dy-cyber-taoist",
-				Tag:         "抖音热门漫剧",
-				Title:       "霓虹符阵，中式赛博",
-				Caption:     "国风漫剧 · 全息符箓与雨夜古观",
-			},
-			{
-				TemplateKey: "dy-ancient-cavalry",
-				Tag:         "AI 短剧大片",
-				Title:       "烽火城楼，铁骑出征",
-				Caption:     "历史权谋 · 千军万马史诗航拍",
+				TemplateKey: "dy-midnight-gt",
+				Tag:         "商业电影车拍",
+				Title:       "午夜暗影，雨幕疾驰",
+				Caption:     "暗夜超跑 · 高速贴地跟拍水雾光影",
 			},
 		},
 		Shortcuts: []StudioShortcutItem{
-			{TemplateKey: "dy-hk-neon-rain", Title: "美女人像", Subtitle: "雨夜港风胶片氛围", Badge: "9:16 竖屏"},
+			{TemplateKey: "dy-hk-neon-rain", Title: "港风人像", Subtitle: "雨夜霓虹胶片氛围", Badge: "9:16 竖屏"},
+			{TemplateKey: "dy-sunlit-portrait", Title: "胶片人像", Subtitle: "百叶窗午后暖光微笑", Badge: "9:16 竖屏"},
+			{TemplateKey: "dy-jiangnan-rain", Title: "烟雨江南", Subtitle: "青衫执伞胶片回眸", Badge: "9:16 竖屏"},
 			{TemplateKey: "dy-ceo-window", Title: "AI 短剧", Subtitle: "豪门落地窗大女主", Badge: "热门短剧"},
-			{TemplateKey: "dy-hanfu-sakura", Title: "国风变装", Subtitle: "樱雪古廊汉服回眸", Badge: "9:16 竖屏"},
-			{TemplateKey: "dy-xianxia-sword", Title: "仙侠漫剧", Subtitle: "云海御剑青光破阵", Badge: "9:16 竖屏"},
-			{TemplateKey: "h3-mecha-orbit", Title: "环绕运镜", Subtitle: "360° 环拍工业细节", Badge: "实拍样片"},
+			{TemplateKey: "dy-midnight-gt", Title: "商业大片", Subtitle: "午夜暴雨超跑疾驰", Badge: "实拍样片"},
 			{TemplateKey: "crystal-tvc", Title: "产品广告", Subtitle: "商品图变展示短片", Badge: "商拍样片"},
 		},
 	}
