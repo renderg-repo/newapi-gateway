@@ -134,7 +134,7 @@ func TestStudioOpsTemplatesSpotlightAnalyticsAndCommercialAdmission(t *testing.T
 	currentRole = common.RoleAdminUser
 	seedResp := reqDo("POST", "/api/admin/studio/templates/seed", `{}`, "")
 	require.Equal(t, http.StatusOK, seedResp.Code, seedResp.Body.String())
-	require.Contains(t, seedResp.Body.String(), `"created":3`)
+	require.Contains(t, seedResp.Body.String(), fmt.Sprintf(`"created":%d`, len(defaultBackendSeedTemplates())))
 
 	// Second seed without overwrite skips existing
 	seedAgain := reqDo("POST", "/api/admin/studio/templates/seed", `{}`, "")
@@ -200,7 +200,7 @@ func TestStudioOpsTemplatesSpotlightAnalyticsAndCommercialAdmission(t *testing.T
 
 	// 4. Spotlight config update reflected in showcase
 	spotResp := reqDo("PUT", "/api/admin/studio/spotlight", `{
-		"highlights":[{"template_key":"dy-hanfu-sakura","tag":"运营置顶","title":"春季国风特辑","caption":"实时动态推荐位测试"}],
+		"highlights":[{"template_key":"dy-jiangnan-rain","tag":"运营置顶","title":"春季国风特辑","caption":"实时动态推荐位测试"}],
 		"shortcuts":[{"template_key":"dy-ceo-window","title":"爆款短剧","subtitle":"落地窗女主开场","badge":"热推"}]
 	}`, "")
 	require.Equal(t, http.StatusOK, spotResp.Code, spotResp.Body.String())
@@ -265,7 +265,7 @@ func TestStudioOpsTemplatesSpotlightAnalyticsAndCommercialAdmission(t *testing.T
 
 	// Price guard blocks under-quoted commercial call with 409 and 0 upstream calls
 	underQuoted := reqDo("POST", "/api/studio/videos", fmt.Sprintf(`{
-		"model":"kling-v2-master","duration":5,"aspect_ratio":"16:9","template":"dy-hanfu-sakura",
+		"model":"kling-v2-master","duration":5,"aspect_ratio":"16:9","template":"dy-jiangnan-rain",
 		"session_user_id":%d,"max_expected_quota":%d,"max_wallet_precharge":%d,"prompt":"kling test"
 	}`, user.Id, klingQuota-1, klingQuota-1), "33333333-3333-4333-8333-333333333333")
 	require.Equal(t, http.StatusConflict, underQuoted.Code, underQuoted.Body.String())
@@ -273,13 +273,13 @@ func TestStudioOpsTemplatesSpotlightAnalyticsAndCommercialAdmission(t *testing.T
 
 	// Confirmed commercial submission succeeds and increments template use_count
 	okCommercial := reqDo("POST", "/api/studio/videos", fmt.Sprintf(`{
-		"model":"kling-v2-master","duration":5,"aspect_ratio":"16:9","template":"dy-hanfu-sakura",
+		"model":"kling-v2-master","duration":5,"aspect_ratio":"16:9","template":"dy-jiangnan-rain",
 		"session_user_id":%d,"max_expected_quota":%d,"max_wallet_precharge":%d,"prompt":"kling test"
 	}`, user.Id, klingQuota, klingQuota), "44444444-4444-4444-8444-444444444444")
 	require.Equal(t, http.StatusOK, okCommercial.Code, okCommercial.Body.String())
 	require.Equal(t, int32(1), klingCalls.Load())
 
-	tplRow, ok, err := model.GetStudioTemplateByKey("dy-hanfu-sakura")
+	tplRow, ok, err := model.GetStudioTemplateByKey("dy-jiangnan-rain")
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, int64(1), tplRow.UseCount)
@@ -318,7 +318,7 @@ func TestStudioOpsTemplatesSpotlightAnalyticsAndCommercialAdmission(t *testing.T
 	require.Equal(t, 1, analytics.Data.Summary.UniqueUsers)
 	require.Equal(t, 1, analytics.Data.Summary.ArchivedReadyCount)
 	require.Equal(t, int64(4200000), analytics.Data.Summary.ArchiveStorageBytes)
-	require.Equal(t, 3, analytics.Data.Summary.PublishedTemplates)
+	require.Equal(t, len(defaultBackendSeedTemplates()), analytics.Data.Summary.PublishedTemplates)
 	require.NotEmpty(t, analytics.Data.TopTemplates)
 
 	// Delete custom template
