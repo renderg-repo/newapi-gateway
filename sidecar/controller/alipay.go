@@ -83,10 +83,12 @@ func RequestAlipay(c *gin.Context) {
 		return
 	}
 
-	// Token 模式下归一化 Amount
+	// Token 模式下归一化 Amount，并保留精确小数应到账额度 CreditAmount（与折扣/单价后的实付 Money 解耦）
 	var amount int64
+	creditAmount := req.Amount
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		amountFloat := req.Amount / common.QuotaPerUnit
+		creditAmount = req.Amount / common.QuotaPerUnit
+		amountFloat := creditAmount
 		if amountFloat < 1 {
 			amountFloat = 1
 		}
@@ -101,6 +103,7 @@ func RequestAlipay(c *gin.Context) {
 	topUp := &model.TopUp{
 		UserId:        id,
 		Amount:        amount,
+		CreditAmount:  creditAmount,
 		Money:         payMoney,
 		TradeNo:       tradeNo,
 		PaymentMethod: PaymentMethodAlipay,

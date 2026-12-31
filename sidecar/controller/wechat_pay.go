@@ -85,10 +85,12 @@ func RequestWechatPay(c *gin.Context) {
 		return
 	}
 
-	// Token 模式下归一化 Amount
+	// Token 模式下归一化 Amount，并保留精确应到账额度 CreditAmount（与折扣/单价后的实付 Money 解耦）
 	amount := req.Amount
+	creditAmount := float64(req.Amount)
 	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		amount = int64(float64(req.Amount) / common.QuotaPerUnit)
+		creditAmount = float64(req.Amount) / common.QuotaPerUnit
+		amount = int64(creditAmount)
 		if amount < 1 {
 			amount = 1
 		}
@@ -100,6 +102,7 @@ func RequestWechatPay(c *gin.Context) {
 	topUp := &model.TopUp{
 		UserId:        id,
 		Amount:        amount,
+		CreditAmount:  creditAmount,
 		Money:         float64(payMoneyFen) / 100,
 		TradeNo:       tradeNo,
 		PaymentMethod: PaymentMethodWechatPay,
