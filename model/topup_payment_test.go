@@ -241,3 +241,84 @@ func TestRechargeAlipayQuotaCalculation(t *testing.T) {
 		require.Equal(t, 2500000, updatedUser.Quota)
 	})
 }
+
+func TestRechargeCreditAmountDecoupling(t *testing.T) {
+	db := setupPaymentTestDB(t)
+	common.QuotaPerUnit = 500000
+
+	seedWithCredit := func(userId int, tradeNo, method string, amount int64, creditAmount, money float64) {
+		topUp := &TopUp{
+			UserId:        userId,
+			Amount:        amount,
+			CreditAmount:  creditAmount,
+			Money:         money,
+			TradeNo:       tradeNo,
+			PaymentMethod: method,
+			Status:        common.TopUpStatusPending,
+			CreateTime:    1700000000,
+		}
+		require.NoError(t, db.Create(topUp).Error)
+	}
+
+	t.Run("alipay fractional 0.01 credits exact 0.01 via CreditAmount", func(t *testing.T) {
+		user := seedUser(t, db, "credit_frac_user", 0)
+		seedWithCredit(user.Id, "ALI-CREDIT-001", "alipay_page", 0, 0.01, 0.01)
+
+		require.NoError(t, RechargeAlipay("ALI-CREDIT-001"))
+
+		var updated User
+		require.NoError(t, db.Where("id = ?", user.Id).First(&updated).Error)
+		require.Equal(t, 5000, updated.Quota)
+	})
+
+	t.Run("discounted order credits full CreditAmount instead of discounted Money", func(t *testing.T) {
+		user := seedUser(t, db, "credit_discount_user", 0)
+		// 充 100 元享 9 折，实付 90 元，应按 100 元入账
+		seedWithCredit(user.Id, "WXP-CREDIT-DISCOUNT", "wechatpay_native", 100, 100, 90)
+
+		require.NoError(t, RechargeWechatPay("WXP-CREDIT-DISCOUNT"))
+
+		var updated User
+		require.NoError(t, db.Where("id = ?", user.Id).First(&updated).Error)
+		require.Equal(t, 50000000, updated.Quota)
+	})
+
+	t.Run("fractional discounted order preserves precision via CreditAmount", func(t *testing.T) {
+		user := seedUser(t, db, "credit_frac_discount_user", 0)
+		// 充 13.14 元享 9 折，实付 11.83 元，应按 13.14 元入账
+		seedWithCredit(user.Id, "ALI-CREDIT-1314", "alipay_page", 13, 13.14, 11.83)
+
+		require.NoError(t, RechargeAlipay("ALI-CREDIT-1314"))
+
+		var updated User
+		require.NoError(t, db.Where("id = ?", user.Id).First(&updated).Error)
+		require.Equal(t, 6570000, updated.Quota)
+	})
+
+	t.Run("legacy 0.01 order without CreditAmount falls back to Money", func(t *testing.T) {
+		user := seedUser(t, db, "legacy_frac_user", 0)
+		seedWithCredit(user.Id, "ALI-LEGACY-001", "alipay_page", 0, 0, 0.01)
+
+		require.NoError(t, RechargeAlipay("ALI-LEGACY-001"))
+
+		var updated User
+		require.NoError(t, db.Where("id = ?", user.Id).First(&updated).Error)
+		require.Equal(t, 5000, updated.Quota)
+	})
+
+	t.Run("ManualCompleteTopUp matches callback credit calculation for fractional and discounted orders", func(t *testing.T) {
+		user1 := seedUser(t, db, "admin_frac_user", 0)
+		seedWithCredit(user1.Id, "ALI-ADMIN-001", "alipay_page", 0, 0.01, 0.01)
+		require.NoError(t, ManualCompleteTopUp("ALI-ADMIN-001", "127.0.0.1"))
+		var u1 User
+		require.NoError(t, db.Where("id = ?", user1.Id).First(&u1).Error)
+		require.Equal(t, 5000, u1.Quota)
+
+		user2 := seedUser(t, db, "admin_discount_user", 0)
+		seedWithCredit(user2.Id, "WXP-ADMIN-DISCOUNT", "wechatpay_native", 100, 100, 88)
+		require.NoError(t, ManualCompleteTopUp("WXP-ADMIN-DISCOUNT", "127.0.0.1"))
+		var u2 User
+		require.NoError(t, db.Where("id = ?", user2.Id).First(&u2).Error)
+		require.Equal(t, 50000000, u2.Quota)
+	})
+}

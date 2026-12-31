@@ -15,6 +15,7 @@ type TopUp struct {
 	Id              int     `json:"id"`
 	UserId          int     `json:"user_id" gorm:"index"`
 	Amount          int64   `json:"amount"`
+	CreditAmount    float64 `json:"credit_amount" gorm:"default:0"`
 	Money           float64 `json:"money"`
 	TradeNo         string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
 	PaymentMethod   string  `json:"payment_method" gorm:"type:varchar(50)"`
@@ -22,6 +23,26 @@ type TopUp struct {
 	CreateTime      int64   `json:"create_time"`
 	CompleteTime    int64   `json:"complete_time"`
 	Status          string  `json:"status"`
+}
+
+// topUpCreditUnits 返回订单应入账的额度单位数（与实付 Money 解耦，避免折扣/单价/分组倍率影响入账额度）。
+// 优先使用下单时持久化的精确小数 CreditAmount；历史订单未记录 CreditAmount 时：
+//   - 若 Amount > 0，按 Amount 入账（符合原语义：Amount 为购买额度，Money 为实付金额）；
+//   - 若 Amount <= 0 且 Money > 0，回退按 Money 入账（兼容历史 0.01 元小数支付宝订单 Amount 被整型截断为 0 的场景）。
+func topUpCreditUnits(topUp *TopUp) decimal.Decimal {
+	if topUp == nil {
+		return decimal.Zero
+	}
+	if topUp.CreditAmount > 0 {
+		return decimal.NewFromFloat(topUp.CreditAmount)
+	}
+	if topUp.Amount > 0 {
+		return decimal.NewFromInt(topUp.Amount)
+	}
+	if topUp.Money > 0 {
+		return decimal.NewFromFloat(topUp.Money)
+	}
+	return decimal.Zero
 }
 
 const (
@@ -356,14 +377,12 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 		// 计算应充值额度：
 		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
-		// - 其他订单（如易支付）：Amount 为美元数量，* QuotaPerUnit
+		// - 其他订单（微信/支付宝/Waffo/易支付）：优先按精确 CreditAmount，其次 Amount，历史 0.01 小数单回退 Money
+		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 		if topUp.PaymentProvider == PaymentProviderStripe {
-			dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 			quotaToAdd = int(decimal.NewFromFloat(topUp.Money).Mul(dQuotaPerUnit).IntPart())
 		} else {
-			dAmount := decimal.NewFromInt(topUp.Amount)
-			dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-			quotaToAdd = int(dAmount.Mul(dQuotaPerUnit).IntPart())
+			quotaToAdd = int(topUpCreditUnits(topUp).Mul(dQuotaPerUnit).IntPart())
 		}
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
@@ -509,9 +528,9 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return errors.New("充值订单状态错误")
 		}
 
-		dMoney := decimal.NewFromFloat(topUp.Money)
+		dCreditUnits := topUpCreditUnits(topUp)
 		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		quotaToAdd = int(dMoney.Mul(dQuotaPerUnit).IntPart())
+		quotaToAdd = int(dCreditUnits.Mul(dQuotaPerUnit).IntPart())
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
 		}
@@ -637,9 +656,9 @@ func RechargeWechatPay(tradeNo string) (err error) {
 			return errors.New("充值订单状态错误")
 		}
 
-		dMoney := decimal.NewFromFloat(topUp.Money)
+		dCreditUnits := topUpCreditUnits(topUp)
 		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		quotaToAdd = int(dMoney.Mul(dQuotaPerUnit).IntPart())
+		quotaToAdd = int(dCreditUnits.Mul(dQuotaPerUnit).IntPart())
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
 		}
@@ -704,9 +723,9 @@ func RechargeAlipay(tradeNo string) (err error) {
 			return errors.New("充值订单状态错误")
 		}
 
-		dMoney := decimal.NewFromFloat(topUp.Money)
+		dCreditUnits := topUpCreditUnits(topUp)
 		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		quotaToAdd = int(dMoney.Mul(dQuotaPerUnit).IntPart())
+		quotaToAdd = int(dCreditUnits.Mul(dQuotaPerUnit).IntPart())
 		if quotaToAdd <= 0 {
 			return errors.New("无效的充值额度")
 		}
