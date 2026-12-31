@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -30,11 +31,15 @@ return v
 )
 
 type CaptchaResponse struct {
-	CaptchaId string `json:"captcha_id"`
-	ImageData string `json:"image_data"`
+	CaptchaId   string `json:"captcha_id"`
+	CaptchaType string `json:"captcha_type,omitempty"`
+	ImageData   string `json:"image_data"`
 }
 
 func captchaAnswerEqual(expected, actual string) bool {
+	if strings.HasPrefix(expected, rotateAnswerPrefix) {
+		return verifyRotateAnswer(expected, actual)
+	}
 	if len(expected) == 0 || len(expected) != len(actual) {
 		return false
 	}
@@ -58,8 +63,9 @@ func GenerateCaptcha() (*CaptchaResponse, error) {
 	}
 
 	return &CaptchaResponse{
-		CaptchaId: id,
-		ImageData: b64s,
+		CaptchaId:   id,
+		CaptchaType: CaptchaTypeDigit,
+		ImageData:   b64s,
 	}, nil
 }
 
@@ -93,6 +99,16 @@ func VerifyCaptcha(captchaId, captchaCode string) bool {
 
 func GenerateCaptchaAuto() (*CaptchaResponse, error) {
 	return GenerateCaptcha()
+}
+
+// GenerateCaptchaByType 根据类型生成验证码，支持 "rotate"（旋转对齐）与默认数字验证码
+func GenerateCaptchaByType(captchaType string) (*CaptchaResponse, error) {
+	switch strings.ToLower(strings.TrimSpace(captchaType)) {
+	case CaptchaTypeRotate:
+		return GenerateRotateCaptcha()
+	default:
+		return GenerateCaptcha()
+	}
 }
 
 func VerifyCaptchaAuto(captchaId, captchaCode string) bool {
