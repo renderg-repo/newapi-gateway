@@ -1,6 +1,12 @@
 package service
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/jpeg"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +40,101 @@ func TestVerifyCaptchaOneTimeConsumption(t *testing.T) {
 	t.Run("empty input is rejected", func(t *testing.T) {
 		require.False(t, VerifyCaptcha("", "1234"))
 		require.False(t, VerifyCaptcha("some-id", ""))
+	})
+}
+
+func TestRotateCaptchaGenerateAndVerify(t *testing.T) {
+	origRedisEnabled := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() {
+		common.RedisEnabled = origRedisEnabled
+	})
+
+	t.Run("generates valid 220x220 rotated jpeg and verifies within tolerance", func(t *testing.T) {
+		resp, err := GenerateCaptchaByType(CaptchaTypeRotate)
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.CaptchaId)
+		require.Equal(t, CaptchaTypeRotate, resp.CaptchaType)
+		require.True(t, strings.HasPrefix(resp.ImageData, "data:image/jpeg;base64,"))
+
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(resp.ImageData, "data:image/jpeg;base64,"))
+		require.NoError(t, err)
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		require.NoError(t, err)
+		require.Equal(t, rotateOutputSize, img.Bounds().Dx())
+		require.Equal(t, rotateOutputSize, img.Bounds().Dy())
+
+		// 读取内存中的真实目标角度，验证在容差内可成功一次且不可重放
+		stored := memStore.Get(resp.CaptchaId, false)
+		require.True(t, strings.HasPrefix(stored, rotateAnswerPrefix))
+		target, err := strconv.Atoi(strings.TrimPrefix(stored, rotateAnswerPrefix))
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, target, rotateMinAngle)
+		require.LessOrEqual(t, target, rotateMaxAngle)
+
+		require.True(t, VerifyCaptcha(resp.CaptchaId, strconv.Itoa(target+rotateToleranceDeg)))
+		require.False(t, VerifyCaptcha(resp.CaptchaId, strconv.Itoa(target)))
+	})
+
+	t.Run("rejects out-of-tolerance angle and consumes captcha on failure", func(t *testing.T) {
+		id := "test-rotate-fail"
+		require.NoError(t, memStore.Set(id, "rot:120"))
+
+		require.False(t, VerifyCaptcha(id, "136"))
+		require.False(t, VerifyCaptcha(id, "120"))
+	})
+
+	t.Run("handles circular 0/360 wrap-around boundary", func(t *testing.T) {
+		id1 := "test-rotate-wrap-1"
+		require.NoError(t, memStore.Set(id1, "rot:5"))
+		require.True(t, VerifyCaptcha(id1, "355"))
+
+		id2 := "test-rotate-wrap-2"
+		require.NoError(t, memStore.Set(id2, "rot:352"))
+		require.True(t, VerifyCaptcha(id2, "3"))
+
+		id3 := "test-rotate-invalid"
+		require.NoError(t, memStore.Set(id3, "rot:180"))
+		require.False(t, VerifyCaptcha(id3, "NaN"))
+	})
+
+	t.Run("default empty type preserves legacy digit captcha", func(t *testing.T) {
+		resp, err := GenerateCaptchaByType("")
+		require.NoError(t, err)
+		require.Equal(t, CaptchaTypeDigit, resp.CaptchaType)
+		require.NotEmpty(t, resp.CaptchaId)
+		require.NotEmpty(t, resp.ImageData)
+	})
+
+	t.Run("renderRotatedCaptcha rotates counter-clockwise so CSS clockwise targetAngle restores upright", func(t *testing.T) {
+		// 构造上半部全白(240)、下半部全黑(20)的 320x320 测试图
+		src := image.NewRGBA(image.Rect(0, 0, 320, 320))
+		for y := 0; y < 320; y++ {
+			val := uint8(20)
+			if y < 160 {
+				val = 240
+			}
+			for x := 0; x < 320; x++ {
+				off := y*src.Stride + x*4
+				src.Pix[off] = val
+				src.Pix[off+1] = val
+				src.Pix[off+2] = val
+				src.Pix[off+3] = 255
+			}
+		}
+
+		// targetAngle=90 时，输出图应逆时针旋转 90°：原图上方白色应出现在输出图左侧，原图下方黑色应出现在右侧
+		dataURI, err := renderRotatedCaptcha(src, 90)
+		require.NoError(t, err)
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(dataURI, "data:image/jpeg;base64,"))
+		require.NoError(t, err)
+		img, err := jpeg.Decode(bytes.NewReader(raw))
+		require.NoError(t, err)
+
+		leftR, _, _, _ := img.At(30, 110).RGBA()
+		rightR, _, _, _ := img.At(190, 110).RGBA()
+		require.Greater(t, leftR>>8, uint32(180), "left side should be bright (rotated from top)")
+		require.Less(t, rightR>>8, uint32(80), "right side should be dark (rotated from bottom)")
 	})
 }
 

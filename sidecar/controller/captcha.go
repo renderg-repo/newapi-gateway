@@ -14,7 +14,7 @@ type CaptchaVerifyRequest struct {
 }
 
 func GetCaptcha(c *gin.Context) {
-	resp, err := service.GenerateCaptchaAuto()
+	resp, err := service.GenerateCaptchaByType(c.Query("type"))
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
 		return
